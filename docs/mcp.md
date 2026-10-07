@@ -73,7 +73,7 @@ paths on this Mac that the app can read (`~` is expanded). Each returns the voic
 | `set_avatar` | `voice`, `path` (PNG or JPEG) | `PUT /voices/:slug/avatar` |
 | `add_language_take` | `voice`, `language`, `path` (WAV), `transcript` | `POST /voices/:slug/variants`; returns the take's meta |
 | `delete_voice` | `voice` | Deletes the voice and its takes. Returns `{"ok": true}` |
-| `export_voice` | `voice`, `path` | Writes the `.gvoice` (`.gvoice` appended when `path` has no extension) |
+| `export_voice` | `voice`, `path`; `overwrite` (bool) | Writes the `.gvoice` (`.gvoice` appended when `path` has no extension; any other extension is refused). The path may not be inside Gloam's own data (the voice library, the app's Application Support, the shared `UT233385J9.fm.gloam` group container with `Models/` and `Voices/`), and an existing file is replaced only with `overwrite: true` |
 | `import_voice` | `path`; `update` (bool) | Imports a `.gvoice`, keeping its `id` and `revision`; `update: true` replaces an older local version |
 
 Failures are tool errors with the same text as the route's `detail`

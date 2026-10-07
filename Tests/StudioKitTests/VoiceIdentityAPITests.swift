@@ -286,7 +286,9 @@ final class VoiceIdentityAPITests: XCTestCase, @unchecked Sendable {
         try Data([7, 7, 7]).write(to: esURL)
         let pngURL = dir.appendingPathComponent("face.png")
         try makePNG().write(to: pngURL)
-        let packURL = dir.appendingPathComponent("out")
+        // Outside the library: export_voice refuses to write into Gloam's own data.
+        let packURL = FileManager.default.temporaryDirectory.appendingPathComponent("idapi-out-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: packURL.appendingPathExtension("gvoice")) }
 
         try await app().test(.router) { client in
             var r = try await self.call(client, "create_voice",

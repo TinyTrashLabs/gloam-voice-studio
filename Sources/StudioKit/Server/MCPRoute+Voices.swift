@@ -114,12 +114,14 @@ extension MCPRoute {
             [
                 "name": "export_voice",
                 "description": "Write a voice (with its takes, persona, avatar, id and revision) to a "
-                    + ".gvoice file at `path`.",
+                    + ".gvoice file at `path`. The path must be a .gvoice outside Gloam's own data "
+                    + "folders; an existing file is replaced only with `overwrite: true`.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "voice": prop("string", "Voice slug"),
-                        "path": prop("string", "Destination file (a .gvoice extension is added if missing)"),
+                        "path": prop("string", "Destination .gvoice file (the extension is added if missing)"),
+                        "overwrite": prop("boolean", "Replace an existing file at `path` (default false)"),
                     ],
                     "required": ["voice", "path"],
                 ],
@@ -245,13 +247,16 @@ extension MCPRoute {
                 return toolResult(id: id, content: [jsonText(Data("{\"ok\":true}".utf8))])
             case "export_voice":
                 let slug = try string(arguments, "voice")
-                var path = (try string(arguments, "path") as NSString).expandingTildeInPath
-                if (path as NSString).pathExtension.isEmpty { path += ".gvoice" }
+                // .gvoice only, never into Gloam's own data, no silent overwrite (ExportDestination).
+                let destination = try ExportDestination.resolve(
+                    try string(arguments, "path"),
+                    protectedRoots: ExportDestination.protectedRoots(library: deps.voices.directory),
+                    overwrite: arguments["overwrite"] as? Bool ?? false)
                 await deps.voices.prepareQwenSections(slug)
                 let pack = try APIRouter.mapStoreErrors { try GVoice.export(slug, from: deps.voices) }
-                try pack.write(to: URL(fileURLWithPath: path))
+                try pack.write(to: destination, options: .atomic)
                 return toolResult(id: id, content: [["type": "text",
-                                                      "text": "Exported \(slug) (\(pack.count) bytes) → \(path)"]])
+                                                      "text": "Exported \(slug) (\(pack.count) bytes) → \(destination.path)"]])
             case "import_voice":
                 let pack = try file(arguments, "path")
                 let update = arguments["update"] as? Bool ?? false
