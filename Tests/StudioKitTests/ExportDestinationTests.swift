@@ -48,7 +48,6 @@ final class ExportDestinationTests: XCTestCase, @unchecked Sendable {
     func testRefusesGloamsOwnDataIncludingViaDotDotAndSymlinks() throws {
         assertRefused(protected.appendingPathComponent("Models/x.gvoice").path, "Gloam's own data")
         assertRefused(protected.appendingPathComponent("x.gvoice").path, "Gloam's own data")
-        assertRefused(tmp.appendingPathComponent("out/../Shared/Models/x.gvoice").path, "Gloam's own data")
         let link = tmp.appendingPathComponent("innocent")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: protected)
         assertRefused(link.appendingPathComponent("Models/x.gvoice").path, "Gloam's own data")
@@ -59,6 +58,68 @@ final class ExportDestinationTests: XCTestCase, @unchecked Sendable {
         assertRefused(fileLink.path, overwrite: true, "symbolic link")
         // A sibling whose name merely starts with the root's is fine.
         XCTAssertNoThrow(try resolve(tmp.appendingPathComponent("Shared-exports.gvoice").path))
+    }
+
+    func testRefusesDotDotEscapesPlainAndPercentEncoded() {
+        let out = tmp.appendingPathComponent("out").path
+        assertRefused(out + "/../Shared/Models/x.gvoice", "'..' segments")
+        assertRefused(out + "/../../escape.gvoice", "'..' segments")
+        assertRefused(out + "/%2e%2e/Shared/x.gvoice", "'..' segments")
+        assertRefused(out + "/%2E%2E/x.gvoice", "'..' segments")
+        assertRefused(out + "/./x.gvoice", "'..' segments")
+    }
+
+    func testSiblingPrefixDirectoryIsNotInsideTheRoot() throws {
+        let sibling = tmp.appendingPathComponent("SharedX")
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+        XCTAssertNoThrow(try resolve(sibling.appendingPathComponent("x.gvoice").path))
+        XCTAssertNoThrow(try resolve(tmp.appendingPathComponent("Shared-exports.gvoice").path))
+    }
+
+    func testSymlinkedSubdirectoryPointingIntoTheRootIsRefused() throws {
+        let out = tmp.appendingPathComponent("out")
+        let link = out.appendingPathComponent("models-link")
+        try FileManager.default.createSymbolicLink(at: link,
+                                                   withDestinationURL: protected.appendingPathComponent("Models"))
+        assertRefused(link.appendingPathComponent("x.gvoice").path, "Gloam's own data")
+        // ...and a not-yet-existing subfolder under that link.
+        assertRefused(link.appendingPathComponent("new/x.gvoice").path, "Gloam's own data")
+    }
+
+    func testAbsolutePathsIntoTheRootAndTrailingSlashesAreRefused() {
+        assertRefused(protected.path + "/Models/weights.gvoice", "Gloam's own data")
+        // The root given with a trailing slash protects the same tree.
+        XCTAssertThrowsError(try ExportDestination.resolve(protected.path + "/Models/a.gvoice",
+                                                           protectedRoots: [URL(fileURLWithPath: protected.path + "/")],
+                                                           overwrite: false))
+        assertRefused(protected.path + "/", "not a directory")
+        assertRefused(tmp.appendingPathComponent("out").path + "/x.gvoice/", "not a directory")
+    }
+
+    func testRefusesNulTildeAndRelativePaths() {
+        assertRefused(tmp.appendingPathComponent("out").path + "/a\0b.gvoice", "NUL")
+        assertRefused("~root/x.gvoice", "leading ~/")
+        assertRefused(tmp.appendingPathComponent("out").path + "/~/x.gvoice", "leading ~/")
+        assertRefused("relative/x.gvoice", "absolute")
+        XCTAssertNoThrow(try resolve("~/gloam-export-test-\(UUID().uuidString).gvoice"))
+    }
+
+    func testWriteRevalidatesAndRefusesALinkSwappedIn() throws {
+        let dest = try resolve(tmp.appendingPathComponent("out/race.gvoice").path)
+        // Between resolve and write, someone plants a symlink at the destination.
+        try FileManager.default.createSymbolicLink(at: dest,
+                                                   withDestinationURL: protected.appendingPathComponent("Models/w.gvoice"))
+        XCTAssertThrowsError(try ExportDestination.write(Data([1]), to: dest, protectedRoots: [protected],
+                                                         overwrite: true))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: protected.appendingPathComponent("Models/w.gvoice").path))
+        // A plain write works, and O_EXCL refuses a second one without overwrite.
+        let ok = try resolve(tmp.appendingPathComponent("out/ok.gvoice").path)
+        try ExportDestination.write(Data([1, 2]), to: ok, protectedRoots: [protected], overwrite: false)
+        XCTAssertEqual(try Data(contentsOf: ok), Data([1, 2]))
+        XCTAssertThrowsError(try ExportDestination.write(Data([3]), to: ok, protectedRoots: [protected],
+                                                         overwrite: false))
+        try ExportDestination.write(Data([3]), to: ok, protectedRoots: [protected], overwrite: true)
+        XCTAssertEqual(try Data(contentsOf: ok), Data([3]))
     }
 
     func testDoesNotOverwriteUnlessAsked() throws {

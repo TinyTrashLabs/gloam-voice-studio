@@ -248,13 +248,13 @@ extension MCPRoute {
             case "export_voice":
                 let slug = try string(arguments, "voice")
                 // .gvoice only, never into Gloam's own data, no silent overwrite (ExportDestination).
+                let roots = ExportDestination.protectedRoots(library: deps.voices.directory)
+                let overwrite = arguments["overwrite"] as? Bool ?? false
                 let destination = try ExportDestination.resolve(
-                    try string(arguments, "path"),
-                    protectedRoots: ExportDestination.protectedRoots(library: deps.voices.directory),
-                    overwrite: arguments["overwrite"] as? Bool ?? false)
+                    try string(arguments, "path"), protectedRoots: roots, overwrite: overwrite)
                 await deps.voices.prepareQwenSections(slug)
                 let pack = try APIRouter.mapStoreErrors { try GVoice.export(slug, from: deps.voices) }
-                try pack.write(to: destination, options: .atomic)
+                try ExportDestination.write(pack, to: destination, protectedRoots: roots, overwrite: overwrite)
                 return toolResult(id: id, content: [["type": "text",
                                                       "text": "Exported \(slug) (\(pack.count) bytes) → \(destination.path)"]])
             case "import_voice":
