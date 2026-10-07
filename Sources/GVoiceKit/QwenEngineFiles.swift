@@ -251,14 +251,14 @@ public struct QwenEngineFiles: Equatable, Sendable {
               let perVariant = engines[engineID] as? [String: Any],
               let listed = perVariant[variant] as? [String] else { return nil }
         var files: [String: Data] = [:]
+        let budget = GVoice.ExtractionBudget()
         for member in listed {
             let path = GVoice.normalizedMember(member)
             guard path.hasPrefix(directory + "/") else { continue }
             let leaf = String(path.dropFirst(directory.count + 1))
             guard (try? GVoice.safeComponent(leaf)) != nil, let entry = archive[path],
-                  entry.uncompressedSize <= UInt64(maxNPYBytes) else { continue }
-            var out = Data()
-            guard (try? archive.extract(entry, consumer: { out.append($0) })) != nil else { continue }
+                  let out = try? GVoice.extract(entry, from: archive, limit: UInt64(maxNPYBytes),
+                                                budget: budget) else { continue }
             files[leaf] = out
         }
         return try? decode(files: files)
@@ -271,11 +271,8 @@ public struct QwenEngineFiles: Equatable, Sendable {
     }
 
     private static func manifestObject(in archive: Archive) throws -> [String: Any] {
-        guard let entry = archive["manifest.json"], entry.uncompressedSize <= GVoice.maxEntryBytes else {
-            throw Invalid("no manifest")
-        }
-        var out = Data()
-        _ = try archive.extract(entry) { out.append($0) }
+        guard let entry = archive["manifest.json"] else { throw Invalid("no manifest") }
+        let out = try GVoice.extractManifest(entry, from: archive)
         guard let obj = try JSONSerialization.jsonObject(with: out) as? [String: Any] else { throw Invalid("bad manifest") }
         return obj
     }
@@ -328,20 +325,17 @@ extension GVoice {
         let archive: Archive
         do { archive = try Archive(data: pack, accessMode: .read) }
         catch { throw StudioError.invalidArchive("not a valid .gvoice archive: \(error)") }
-        guard let entry = archive["manifest.json"], entry.uncompressedSize <= maxEntryBytes else {
+        guard let entry = archive["manifest.json"] else {
             throw StudioError.invalidArchive("not a .gvoice pack (no manifest.json)")
         }
-        var out = Data()
-        _ = try archive.extract(entry) { out.append($0) }
-        return try JSONDecoder().decode(Manifest.self, from: out)
+        return try JSONDecoder().decode(Manifest.self, from: try extractManifest(entry, from: archive))
     }
 
     /// One member's bytes, or nil when it is missing, oversized or unreadable (Rule 1).
     public static func member(_ path: String, ofPack pack: Data) -> Data? {
         guard let archive = try? Archive(data: pack, accessMode: .read),
-              let entry = archive[normalizedMember(path)], entry.uncompressedSize <= maxEntryBytes else { return nil }
-        var out = Data()
-        return (try? archive.extract(entry) { out.append($0) }) == nil ? nil : out
+              let entry = archive[normalizedMember(path)] else { return nil }
+        return try? extract(entry, from: archive, limit: maxEntryBytes)
     }
 
     /// A pack with one engine's members for one variant replaced: the old members the manifest listed
@@ -356,8 +350,8 @@ extension GVoice {
         catch { throw StudioError.invalidArchive("not a valid .gvoice archive: \(error)") }
         guard archive.reduce(0, { c, _ in c + 1 }) <= maxEntries else { throw StudioError.invalidArchive("pack has too many entries") }
         guard let mEntry = archive["manifest.json"] else { throw StudioError.invalidArchive("not a .gvoice pack (no manifest.json)") }
-        var manifestData = Data()
-        _ = try archive.extract(mEntry) { manifestData.append($0) }
+        let budget = ExtractionBudget()
+        let manifestData = try extractManifest(mEntry, from: archive, budget: budget)
         guard var manifest = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any] else {
             throw StudioError.invalidArchive("manifest.json is not an object")
         }
@@ -383,9 +377,12 @@ extension GVoice {
         for entry in archive where entry.path != "manifest.json" && entry.type == .file {
             if members[entry.path] != nil { continue }
             if old.contains(entry.path) && !stillListed.contains(entry.path) { continue }
-            guard entry.uncompressedSize <= maxEntryBytes else { throw StudioError.invalidArchive("\(entry.path) is oversized") }
-            var out = Data()
-            _ = try archive.extract(entry) { out.append($0) }
+            let out: Data
+            do { out = try extract(entry, from: archive, limit: maxEntryBytes, budget: budget) }
+            catch ExtractionOverflow.entry { throw StudioError.invalidArchive("\(entry.path) is oversized") }
+            catch ExtractionOverflow.budget {
+                throw StudioError.invalidArchive("pack inflates past the \(maxTotalBytes / 1_000_000) MB limit")
+            }
             entries.append((entry.path, out))
         }
         for path in members.keys.sorted() { entries.append((path, members[path]!)) }

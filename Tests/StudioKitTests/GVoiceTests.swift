@@ -301,6 +301,70 @@ final class GVoiceTests: XCTestCase {
         }
     }
 
+    // MARK: byte budgets (zip bombs: headers lie, so the inflated bytes are what count)
+
+    func testImportSkipsAMemberThatInflatesPastItsLimitDespiteItsHeader() throws {
+        let bomb = Data(repeating: 0, count: 1_000_000)
+        let pack = try GVoiceExtractionBudgetTestsSupport.lyingPack([
+            ("manifest.json", Data(#"{"gvoice":2,"name":"Bomb","avatar":"avatar.png","source":{"base":{"audio":"source/ref.wav","text":"hi"}}}"#.utf8)),
+            ("source/ref.wav", Data([1, 2, 3])),
+            ("avatar.png", bomb),
+        ], lieAbout: "avatar.png", declared: 8)
+        let meta = try GVoice.import(pack, into: lib, limits: .init(entryBytes: 64_000))
+        XCTAssertEqual(meta.slug, "bomb")
+        XCTAssertNil(lib.avatarURL("bomb"))
+    }
+
+    func testImportFailsWhenThePackInflatesPastTheTotalBudget() throws {
+        let take = Data(repeating: 7, count: 4_000)
+        let pack = try GVoice.makeArchive(entries: [
+            ("manifest.json", Data(#"""
+            {"gvoice":2,"name":"Big","variants":["base","a","b"],
+             "source":{"base":{"audio":"source/ref.wav"},"a":{"audio":"source/a.wav"},
+                       "b":{"audio":"source/b.wav"}}}
+            """#.utf8)),
+            ("source/ref.wav", take), ("source/a.wav", take), ("source/b.wav", take),
+        ])
+        XCTAssertThrowsError(try GVoice.import(pack, into: lib, limits: .init(totalBytes: 10_000))) {
+            guard case .invalidArchive(let m) = $0 as? StudioError else {
+                return XCTFail("expected invalidArchive, got \($0)")
+            }
+            XCTAssertTrue(m.contains("import limit"), m)
+        }
+        // Nothing was half-installed: every member is read before the first write.
+        XCTAssertNil(lib.locate("big"))
+        // The default budget takes the same pack without complaint.
+        XCTAssertEqual(try GVoice.import(pack, into: lib).slug, "big")
+    }
+
+    /// A member listed by many variants is inflated once, not once per listing.
+    func testImportInflatesARepeatedMemberOnce() throws {
+        let take = Data(repeating: 7, count: 4_000)
+        let pack = try GVoice.makeArchive(entries: [
+            ("manifest.json", Data(#"""
+            {"gvoice":2,"name":"Echo","variants":["base","a","b","c"],
+             "source":{"base":{"audio":"source/ref.wav"},"a":{"audio":"source/ref.wav"},
+                       "b":{"audio":"source/ref.wav"},"c":{"audio":"source/ref.wav"}}}
+            """#.utf8)),
+            ("source/ref.wav", take),
+        ])
+        let meta = try GVoice.import(pack, into: lib, limits: .init(totalBytes: 6_000))
+        XCTAssertEqual(meta.slug, "echo")
+        XCTAssertEqual(lib.layout.variantKeys(of: "echo").sorted(), ["a", "b", "c"])
+    }
+
+    func testImportRefusesAnOversizedManifest() throws {
+        let manifest = Data(("{\"gvoice\":2,\"name\":\"X\"" + String(repeating: " ", count: 5_000) + "}").utf8)
+        let pack = try GVoiceExtractionBudgetTestsSupport.lyingPack([("manifest.json", manifest)],
+                                                                    lieAbout: "manifest.json", declared: 30)
+        XCTAssertThrowsError(try GVoice.import(pack, into: lib, limits: .init(manifestBytes: 1_000))) {
+            guard case .invalidArchive(let m) = $0 as? StudioError else {
+                return XCTFail("expected invalidArchive, got \($0)")
+            }
+            XCTAssertTrue(m.contains("manifest.json is larger"), m)
+        }
+    }
+
     /// Manifest paths come from a zip someone sent us.
     func testImportRejectsPathTraversal() throws {
         let pack = try GVoice.makeArchive(entries: [
