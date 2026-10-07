@@ -12,6 +12,25 @@ Errors are FastAPI-shaped: `{"detail": "<message>"}` with an appropriate
 status. One generation runs at a time; excess requests queue (up to 3) and
 then get `503 server busy`.
 
+**Browser protection (every mode).** Because loopback has no credential, the
+server refuses what only a web page would send, so a site open in your browser
+cannot drive it (CSRF) or read it through DNS rebinding:
+
+- `Host` must be `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` while
+  the server is loopback-only (LAN mode skips this; its token does the job).
+- A request carrying an `Origin` header is refused unless the origin is one
+  the server allows: `https://gloam.fm` and `https://gloam-app.pages.dev`
+  (the gloam.fm DJ app). `Origin: null` is refused too. So is a cross-site
+  browser request without `Origin` (`Sec-Fetch-Site: cross-site`/`same-site`).
+- A `POST` or `PATCH` with a body must send `Content-Type: application/json`
+  (a `charset` parameter is fine). An empty-bodied `POST` needs none; the
+  avatar `PUT` takes its raw image as before.
+
+Refusals are `403` (host, origin, cross-site) or `415` (content type) with
+`{"error": "<reason>"}`. Command-line and native clients (curl with
+`-H 'content-type: application/json'`, Python, URLSession, Claude Code's MCP
+client) send no `Origin` and are unaffected.
+
 ## Speech
 
 ### `POST /v1/audio/speech`

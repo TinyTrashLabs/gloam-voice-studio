@@ -36,6 +36,7 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
                      _ body: String) async throws -> [String: Any] {
         var result: [String: Any] = [:]
         try await client.execute(uri: "/mcp", method: .post,
+                                 headers: [.contentType: "application/json"],
                                  body: ByteBuffer(string: body)) { resp in
             XCTAssertEqual(resp.status, .ok)
             result = try JSONSerialization.jsonObject(
@@ -92,6 +93,7 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
         let app = makeApp(listen: { _, _, _ in "hello over http" })
         try await app.test(.router) { client in
             try await client.execute(uri: "/listen", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: "{}")) { resp in
                 XCTAssertEqual(resp.status, .ok)
                 let json = try JSONSerialization.jsonObject(
@@ -111,6 +113,7 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/listen", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"maxSeconds":5,"silenceSeconds":0.8,"language":"es"}"#)
             ) { resp in
                 XCTAssertEqual(resp.status, .ok)
@@ -131,6 +134,7 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
         })
         try await app.test(.router) { client in
             try await client.execute(uri: "/listen", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: "{}")) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -146,6 +150,7 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
         let app = makeApp(listen: { _, _, _ in throw Boom() })
         try await app.test(.router) { client in
             try await client.execute(uri: "/listen", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: "{}")) { resp in
                 XCTAssertEqual(resp.status, .internalServerError)
                 let json = try JSONSerialization.jsonObject(

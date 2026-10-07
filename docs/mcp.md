@@ -97,6 +97,9 @@ reply finishes first. Returns JSON text `{"unloaded": [<backend ids>],
   it to the LAN and requires a bearer token: `/mcp` is not exempt, so a LAN
   client must send `Authorization: Bearer <token>` (the token shown in
   Settings) or get `401`.
+- `POST /mcp` must carry `Content-Type: application/json`, a loopback `Host`
+  (in loopback mode) and no browser `Origin` — MCP clients do all of this
+  already; a web page can't. See "Browser protection" in [api.md](api.md).
 - Stateless: no SSE stream, no sessions, no server-initiated messages.
   `GET /mcp` returns 405 by design.
 - Synthesis shares the app's single-generation gate; a busy engine surfaces

@@ -25,7 +25,9 @@ public enum APIRouter {
         FileHandle.standardError.write(Data("[studio] ERROR \(message)\n".utf8))
     }
 
-    public static func build(_ deps: APIDependencies) -> Router<BasicRequestContext> {
+    /// `port` is the port the server is bound to, checked against the `Host`
+    /// header in loopback mode (``RequestGuard``); nil accepts any port.
+    public static func build(_ deps: APIDependencies, port: Int? = nil) -> Router<BasicRequestContext> {
         let router = Router()
 
         // CORS for external browser clients (the gloam.fm DJ app) that fetch
@@ -33,12 +35,19 @@ public enum APIRouter {
         // unaffected. Added before routes so it wraps every response and
         // answers the JSON POST preflight (OPTIONS). Allowlist only — note
         // `.oneOf` is exact-match, so `*.gloam.fm` subdomains aren't covered.
+        // KEEP IN SYNC with `RequestGuard.allowedOrigins`, which refuses any
+        // other Origin outright (CORS alone only stops a page READING replies).
         router.add(middleware: CORSMiddleware(
             allowOrigin: .oneOf("https://gloam.fm", "https://gloam-app.pages.dev"),
             allowHeaders: [.contentType, .authorization],
             allowMethods: [.get, .post, .patch, .delete, .options]))
 
         router.add(middleware: APILogMiddleware(log: deps.log))
+
+        // CSRF / DNS-rebinding guard (Host, Origin, Sec-Fetch-Site, JSON
+        // Content-Type): before auth and every route, after CORS so an allowed
+        // origin's preflight is still answered. See `RequestGuard`.
+        router.add(middleware: RequestGuardMiddleware(authToken: deps.authToken, port: port))
 
         // Bearer-token auth for the LAN-exposed server. `authToken()` is a live
         // read (nil while loopback-only, non-nil once the app turns LAN mode
