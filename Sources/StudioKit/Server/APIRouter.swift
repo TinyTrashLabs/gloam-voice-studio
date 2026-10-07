@@ -353,6 +353,9 @@ public enum APIRouter {
             guard !req.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw APIError(status: .badRequest, detail: "input is empty")
             }
+            if let speed = req.speed, !(speed > 0) {
+                throw APIError(status: .badRequest, detail: "speed must be greater than 0")
+            }
             // Model precedence: request `model` → Settings → API server
             // "Default model" (live-read, `.migrating` so a retired persisted
             // raw value still resolves) → the Studio's own engine.
@@ -548,7 +551,8 @@ public enum APIRouter {
                 let synthRequest = SynthesisRequest(
                     text: req.input, refAudioPath: synthRefPath, refText: synthRefText,
                     emotion: knobEmotion,
-                    speed: req.speed ?? 1.0,
+                    // Clamped to SpeedAdjust.range (0.5-2.0); <= 0 still 400s in the planner.
+                    speed: req.speed.map(SpeedAdjust.clamp) ?? 1.0,
                     temperatureOverride: req.temperature,
                     exaggerationOverride: req.exaggeration,
                     exaggerationCeiling: req.exaggeration_ceiling,

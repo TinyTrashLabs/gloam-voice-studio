@@ -587,6 +587,29 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // MARK: - speed bounds
+
+    /// `speed` divides the output length: 1e-4 used to render count x 10^4 samples
+    /// (1e-30 trapped). The route clamps it to 0.5-2.0; <= 0 is still a 400.
+    func testHostileSpeedIsClampedAndZeroIsRejected() async throws {
+        let provider = CapturingProvider()   // renders 2 samples
+        let app = Application(router: APIRouter.build(try makeDeps(provider)))
+        try await app.test(.router) { client in
+            try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
+                                     body: ByteBuffer(string: #"{"input":"hi","speed":0.0001}"#)) { resp in
+                XCTAssertEqual(resp.status, .ok)
+                // 2 samples at speed 0.5 -> 4 samples: a WAV header plus a few bytes, not 40 KB.
+                XCTAssertLessThan(resp.body.readableBytes, 200)
+            }
+            try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
+                                     body: ByteBuffer(string: #"{"input":"hi","speed":0}"#)) { resp in
+                XCTAssertEqual(resp.status, .badRequest)
+            }
+        }
+    }
+
     // MARK: - Bearer token auth (Settings → API server → LAN)
 
     func testLANTokenRequiredWhenConfigured() async throws {

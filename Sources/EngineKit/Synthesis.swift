@@ -351,7 +351,9 @@ enum RequestPlanner {
             // (same user-facing knob, backend-native implementation instead of a
             // post-hoc resample) — see GloamEngine.performSynthesis for the other
             // half of this (skipping SpeedAdjust when this is non-nil).
-            speed: knobs.speed != nil ? request.speed : nil,
+            // Clamped like the post-hoc path (SpeedAdjust.apply): Lux divides
+            // its predicted duration by this.
+            speed: knobs.speed != nil ? SpeedAdjust.clamp(request.speed) : nil,
             numSteps: knobs.numSteps != nil ? request.numStepsOverride : nil,
             guidanceScale: knobs.guidanceScale != nil ? request.guidanceScaleOverride : nil,
             tShift: knobs.tShift != nil ? request.tShiftOverride : nil,
