@@ -126,9 +126,9 @@ enum MCPRoute {
                     "type": "object",
                     "properties": [
                         "maxSeconds": ["type": "number",
-                                       "description": "Hard cap on recording length (default 30)"],
+                                       "description": "Hard cap on recording length, 1-120 (default 30)"],
                         "silenceSeconds": ["type": "number",
-                                           "description": "Trailing silence that ends the turn (default 1.2)"],
+                                           "description": "Trailing silence that ends the turn, 0.2-10 (default 1.2)"],
                         "language": ["type": "string",
                                      "description": "BCP-47 language hint (optional)"],
                     ],
@@ -387,8 +387,10 @@ enum MCPRoute {
             let json = (try? JSONEncoder().encode(out)) ?? Data("{}".utf8)
             return toolResult(id: id, content: [jsonText(json)])
         case "listen":
-            let maxSeconds = (arguments["maxSeconds"] as? NSNumber)?.doubleValue ?? 30
-            let silenceSeconds = (arguments["silenceSeconds"] as? NSNumber)?.doubleValue ?? 1.2
+            // Clamped: these become Durations, which trap on overflow (see ListenLimits).
+            let (maxSeconds, silenceSeconds) = ListenLimits.clamp(
+                maxSeconds: (arguments["maxSeconds"] as? NSNumber)?.doubleValue,
+                silenceSeconds: (arguments["silenceSeconds"] as? NSNumber)?.doubleValue)
             let language = arguments["language"] as? String
             do {
                 let text = try await deps.gate.run {

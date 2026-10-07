@@ -753,9 +753,12 @@ public enum APIRouter {
 
         router.post("listen") { request, context in
             let req = try await request.decode(as: ListenRequest.self, context: context)
+            // Clamped: these become Durations, which trap on overflow (see ListenLimits).
+            let (maxSeconds, silenceSeconds) = ListenLimits.clamp(maxSeconds: req.maxSeconds,
+                                                                  silenceSeconds: req.silenceSeconds)
             do {
                 let text = try await deps.gate.run {
-                    try await deps.listen(req.maxSeconds ?? 30, req.silenceSeconds ?? 1.2, req.language)
+                    try await deps.listen(maxSeconds, silenceSeconds, req.language)
                 }
                 return TranscriptResponse(text: text)
             } catch is RequestGate.Busy {
