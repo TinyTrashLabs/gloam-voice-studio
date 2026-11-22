@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "GVoiceProductionKit", targets: ["GVoiceProductionKit"]),
         .library(name: "GVoiceDemucsKit", targets: ["GVoiceDemucsKit"]),
         .library(name: "SpeechKit", targets: ["SpeechKit"]),
+        .library(name: "NewsKit", targets: ["NewsKit"]),
         // Qwen3-TTS 0.6B on the Neural Engine (Core ML). Foundation + CoreML +
         // Accelerate ONLY: no MLX, no ONNX Runtime, so the iOS radio app and
         // the Studio apps can link it alone.
@@ -144,6 +145,14 @@ let package = Package(
                  .upToNextMinor(from: "1.20.0")),
     ],
     targets: [
+        .target(
+            name: "NewsKit",
+            resources: [.process("Resources")]
+        ),
+        .testTarget(
+            name: "NewsKitTests",
+            dependencies: ["NewsKit"]
+        ),
         // Header-only: vendors sherpa-onnx's c-api.h for the C struct layouts.
         // The dylib is fetched by scripts/fetch-pocket-tts.sh and dlopen'd at
         // runtime — see Sources/CSherpaOnnx/shim.c for why it isn't linked.
