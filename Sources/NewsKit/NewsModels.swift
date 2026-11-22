@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 public struct NewsTopic: Codable, Hashable, Identifiable, Sendable {
     public let id: String
@@ -35,8 +34,10 @@ public struct NewsTopic: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// A followed site or the local collection of pasted links.
+/// A followed site and its News refresh and reuse metadata.
 public struct NewsSource: Codable, Hashable, Identifiable, Sendable {
+    /// Pasted stories use this ID for Your Links, a local collection outside the
+    /// snapshot's followed sources. It has no site or feed URL.
     public static let linksSourceID = "user-links"
 
     public let id: String
@@ -130,8 +131,8 @@ public struct NewsSource: Codable, Hashable, Identifiable, Sendable {
         self.init(
             id: try fields.decode(String.self, forKey: .id),
             title: try fields.decode(String.self, forKey: .title),
-            site: try fields.decode(URL.self, forKey: .site),
-            feed: try fields.decode(URL.self, forKey: .feed),
+            site: try fields.decodeWebURL(forKey: .site),
+            feed: try fields.decodeWebURL(forKey: .feed),
             fullText: try fields.decodeIfPresent(Bool.self, forKey: .fullText) ?? false,
             summaries: try fields.decodeIfPresent(Bool.self, forKey: .summaries) ?? false,
             terms: try fields.decodeIfPresent(String.self, forKey: .terms),
@@ -142,7 +143,7 @@ public struct NewsSource: Codable, Hashable, Identifiable, Sendable {
             failures: try fields.decodeIfPresent(Int.self, forKey: .failures) ?? 0,
             etag: try fields.decodeIfPresent(String.self, forKey: .etag),
             lastModified: try fields.decodeIfPresent(String.self, forKey: .lastModified),
-            logoURL: try fields.decodeIfPresent(URL.self, forKey: .logoURL),
+            logoURL: try fields.decodeWebURLIfPresent(forKey: .logoURL),
             logoFromFeed: try fields.decodeIfPresent(Bool.self, forKey: .logoFromFeed),
             logoChecked: try fields.decodeIfPresent(Date.self, forKey: .logoChecked),
             summary: try fields.decodeIfPresent(String.self, forKey: .summary),
@@ -153,6 +154,7 @@ public struct NewsSource: Codable, Hashable, Identifiable, Sendable {
 
 public struct NewsStory: Codable, Hashable, Identifiable, Sendable {
     public let id: String
+    /// Pasted stories use `NewsSource.linksSourceID`, which has no followed source.
     public let sourceID: String
     public var title: String
     public var link: URL?
@@ -208,40 +210,41 @@ public struct NewsStory: Codable, Hashable, Identifiable, Sendable {
             id: try fields.decode(String.self, forKey: .id),
             sourceID: try fields.decode(String.self, forKey: .sourceID),
             title: try fields.decode(String.self, forKey: .title),
-            link: try fields.decodeIfPresent(URL.self, forKey: .link),
+            link: try fields.decodeWebURLIfPresent(forKey: .link),
             excerpt: try fields.decodeIfPresent(String.self, forKey: .excerpt) ?? "",
             fullText: try fields.decodeIfPresent(String.self, forKey: .fullText),
             published: try fields.decodeIfPresent(Date.self, forKey: .published),
             fetched: try fields.decode(Date.self, forKey: .fetched),
             also: try fields.decodeIfPresent([String].self, forKey: .also) ?? [],
-            imageURL: try fields.decodeIfPresent(URL.self, forKey: .imageURL),
+            imageURL: try fields.decodeWebURLIfPresent(forKey: .imageURL),
             siteName: try fields.decodeIfPresent(String.self, forKey: .siteName),
-            logoURL: try fields.decodeIfPresent(URL.self, forKey: .logoURL),
+            logoURL: try fields.decodeWebURLIfPresent(forKey: .logoURL),
             language: try fields.decodeIfPresent(String.self, forKey: .language),
-            feedURL: try fields.decodeIfPresent(URL.self, forKey: .feedURL)
+            feedURL: try fields.decodeWebURLIfPresent(forKey: .feedURL)
         )
     }
 
-    /// Prefers the feed's GUID, then its canonical link, then the iOS-compatible title/source hash.
+    /// The iOS-compatible feed-local token. Prefers the GUID, then the canonical
+    /// link, then the stable title/source hash. Use `makePersistedID` to key saved stories.
     public static func makeID(guid: String?, link: URL?, title: String, sourceID: String) -> String {
         if let guid, !guid.isEmpty { return guid }
         if let link, let canonical = canonicalLink(link) { return canonical }
-        // SHA-1 is used only to preserve the existing stable ID format.
-        let digest = Insecure.SHA1.hash(data: Data("\(title)|\(sourceID)".utf8))
-        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        return LegacyStoryID.prefix(for: "\(title)|\(sourceID)")
+    }
+
+    /// The source-scoped ID used for feed stories and their saved listener state.
+    public static func makePersistedID(guid: String?, link: URL?, title: String, sourceID: String) -> String {
+        let token = makeID(guid: guid, link: link, title: title, sourceID: sourceID)
+        return "\(sourceID)#\(token)"
     }
 
     /// Canonicalizes an HTTP(S) address by lowercasing its scheme and host and
     /// removing fragments and tracking parameters whose names start with `utm_`.
     public static func canonicalLink(_ url: URL) -> String? {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
-              let scheme = parts.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              let host = parts.host?.lowercased(), !host.isEmpty,
-              parts.user == nil, parts.password == nil else { return nil }
+        guard var parts = webURLComponents(url) else { return nil }
 
-        parts.scheme = scheme
-        parts.host = host
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = parts.host?.lowercased()
         parts.fragment = nil
         let kept = parts.percentEncodedQueryItems?.filter { item in
             let name = item.name.removingPercentEncoding ?? item.name
@@ -311,7 +314,7 @@ public struct NewsStoryState: Codable, Hashable, Identifiable, Sendable {
             language: try fields.decodeIfPresent(String.self, forKey: .language),
             radio: try fields.decodeIfPresent(Bool.self, forKey: .radio) ?? false,
             radioDuration: try fields.decodeIfPresent(String.self, forKey: .radioDuration),
-            radioEmbed: try fields.decodeIfPresent(URL.self, forKey: .radioEmbed),
+            radioEmbed: try fields.decodeWebURLIfPresent(forKey: .radioEmbed),
             radioChecked: try fields.decodeIfPresent(Bool.self, forKey: .radioChecked) ?? false
         )
     }
@@ -319,6 +322,36 @@ public struct NewsStoryState: Codable, Hashable, Identifiable, Sendable {
 
 public enum NewsModelError: Error, Equatable, Sendable {
     case unsupportedSchema(Int)
+    /// Names the invalid URL field without disclosing its value.
+    case invalidURL(field: String)
+}
+
+private func webURLComponents(_ url: URL) -> URLComponents? {
+    guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
+          let scheme = parts.scheme?.lowercased(),
+          scheme == "https" || scheme == "http",
+          let host = parts.host, !host.isEmpty,
+          parts.percentEncodedUser == nil,
+          parts.percentEncodedPassword == nil else { return nil }
+    return parts
+}
+
+private extension KeyedDecodingContainer {
+    func decodeWebURL(forKey key: Key) throws -> URL {
+        let invalidURL = NewsModelError.invalidURL(field: key.stringValue)
+        do {
+            let url = try decode(URL.self, forKey: key)
+            guard webURLComponents(url) != nil else { throw invalidURL }
+            return url
+        } catch DecodingError.dataCorrupted {
+            throw invalidURL
+        }
+    }
+
+    func decodeWebURLIfPresent(forKey key: Key) throws -> URL? {
+        guard contains(key), try !decodeNil(forKey: key) else { return nil }
+        return try decodeWebURL(forKey: key)
+    }
 }
 
 /// The saved News document. Absent collections decode as empty, and absent
@@ -330,6 +363,7 @@ public struct NewsSnapshot: Codable, Hashable, Identifiable, Sendable {
     public var id: String { "news" }
     public let schemaVersion: Int
     public var topics: [NewsTopic]
+    /// Followed sites only. Pasted stories use `NewsSource.linksSourceID` without a source entry.
     public var sources: [NewsSource]
     public var stories: [NewsStory]
     public var states: [String: NewsStoryState]
@@ -372,7 +406,74 @@ public struct NewsSnapshot: Codable, Hashable, Identifiable, Sendable {
     }
 
     /// Decodes supported versions using the default Foundation JSON date format.
+    /// Persisted URLs must have a host and use HTTP(S) without credentials.
     public static func decodeMigrating(_ data: Data) throws -> NewsSnapshot {
         try JSONDecoder().decode(Self.self, from: data)
+    }
+}
+
+/// The first 64 bits of SHA-1, used exclusively for compatibility with iOS story IDs.
+private enum LegacyStoryID {
+    static func prefix(for input: String) -> String {
+        var bytes = Array(input.utf8)
+        let bitCount = UInt64(bytes.count) &* 8
+        bytes.append(0x80)
+        let padding = (56 - bytes.count % 64 + 64) % 64
+        bytes.append(contentsOf: repeatElement(0, count: padding))
+        withUnsafeBytes(of: bitCount.bigEndian) { bytes.append(contentsOf: $0) }
+
+        var hash: [UInt32] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]
+        var words = [UInt32](repeating: 0, count: 80)
+        for block in stride(from: 0, to: bytes.count, by: 64) {
+            for index in 0..<16 {
+                let offset = block + index * 4
+                words[index] = UInt32(bytes[offset]) << 24
+                    | UInt32(bytes[offset + 1]) << 16
+                    | UInt32(bytes[offset + 2]) << 8
+                    | UInt32(bytes[offset + 3])
+            }
+            for index in 16..<80 {
+                words[index] = rotateLeft(
+                    words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16],
+                    by: 1
+                )
+            }
+
+            var (a, b, c, d, e) = (hash[0], hash[1], hash[2], hash[3], hash[4])
+            for (index, word) in words.enumerated() {
+                let mix: UInt32
+                let constant: UInt32
+                switch index {
+                case 0..<20:
+                    mix = (b & c) | (~b & d)
+                    constant = 0x5A827999
+                case 20..<40:
+                    mix = b ^ c ^ d
+                    constant = 0x6ED9EBA1
+                case 40..<60:
+                    mix = (b & c) | (b & d) | (c & d)
+                    constant = 0x8F1BBCDC
+                default:
+                    mix = b ^ c ^ d
+                    constant = 0xCA62C1D6
+                }
+                let next = rotateLeft(a, by: 5) &+ mix &+ e &+ constant &+ word
+                e = d
+                d = c
+                c = rotateLeft(b, by: 30)
+                b = a
+                a = next
+            }
+            hash[0] &+= a
+            hash[1] &+= b
+            hash[2] &+= c
+            hash[3] &+= d
+            hash[4] &+= e
+        }
+        return String(format: "%08x%08x", hash[0], hash[1])
+    }
+
+    private static func rotateLeft(_ value: UInt32, by count: Int) -> UInt32 {
+        (value << count) | (value >> (32 - count))
     }
 }

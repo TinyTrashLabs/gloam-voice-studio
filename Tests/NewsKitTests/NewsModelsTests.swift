@@ -25,13 +25,16 @@ final class NewsModelsTests: XCTestCase {
                   "id":"test-flight","sourceID":"nasa","title":"Test flight",
                   "link":"https://www.nasa.gov/story/","excerpt":"The launch is today.",
                   "fullText":"The launch is today. Here is how to watch.",
-                  "published":1,"fetched":2,"also":["other"],"language":"en"
+                  "published":1,"fetched":2,"also":["other"],"language":"en",
+                  "imageURL":"https://www.nasa.gov/article.png","logoURL":"https://www.nasa.gov/logo.png",
+                  "feedURL":"http://www.nasa.gov/feed/"
                 }
               ],
               "states": {
                 "test-flight": {
                   "id":"test-flight","heard":true,"passed":false,"heardAt":3,
-                  "heardAs":"WHOLE STORY","deleted":true,"voice":"dot","language":"es"
+                  "heardAs":"WHOLE STORY","deleted":true,"voice":"dot","language":"es",
+                  "radioEmbed":"https://www.npr.org/player/embed/story/audio"
                 }
               },
               "lastBriefing":4,
@@ -60,13 +63,17 @@ final class NewsModelsTests: XCTestCase {
                     link: URL(string: "https://www.nasa.gov/story/")!, excerpt: "The launch is today.",
                     fullText: "The launch is today. Here is how to watch.",
                     published: Date(timeIntervalSinceReferenceDate: 1),
-                    fetched: Date(timeIntervalSinceReferenceDate: 2), also: ["other"], language: "en"
+                    fetched: Date(timeIntervalSinceReferenceDate: 2), also: ["other"],
+                    imageURL: URL(string: "https://www.nasa.gov/article.png")!,
+                    logoURL: URL(string: "https://www.nasa.gov/logo.png")!, language: "en",
+                    feedURL: URL(string: "http://www.nasa.gov/feed/")!
                 ),
             ],
             states: [
                 "test-flight": NewsStoryState(
                     id: "test-flight", heard: true, heardAt: Date(timeIntervalSinceReferenceDate: 3),
-                    heardAs: "WHOLE STORY", deleted: true, voice: "dot", language: "es"
+                    heardAs: "WHOLE STORY", deleted: true, voice: "dot", language: "es",
+                    radioEmbed: URL(string: "https://www.npr.org/player/embed/story/audio")!
                 ),
             ],
             lastBriefing: Date(timeIntervalSinceReferenceDate: 4),
@@ -168,6 +175,68 @@ final class NewsModelsTests: XCTestCase {
         }
     }
 
+    func testSnapshotRejectsInvalidRequiredSourceURLs() throws {
+        try assertInvalidURLs(
+            in: [
+                "id": "source", "title": "Source",
+                "site": "https://example.com", "feed": "https://example.com/feed",
+            ],
+            fields: ["site", "feed"]
+        ) { ["sources": [$0]] }
+    }
+
+    func testSnapshotRejectsInvalidOptionalURLs() throws {
+        try assertInvalidURLs(
+            in: [
+                "id": "source", "title": "Source",
+                "site": "https://example.com", "feed": "https://example.com/feed",
+            ],
+            fields: ["logoURL"]
+        ) { ["sources": [$0]] }
+        try assertInvalidURLs(
+            in: ["id": "story", "sourceID": "source", "title": "Headline", "fetched": 0],
+            fields: ["link", "imageURL", "logoURL", "feedURL"]
+        ) { ["stories": [$0]] }
+        try assertInvalidURLs(in: ["id": "story"], fields: ["radioEmbed"]) {
+            ["states": ["story": $0]]
+        }
+    }
+
+    func testSnapshotRoundTripsURLFieldsWithPropertyListCodable() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.com/feed"))
+        let snapshot = NewsSnapshot(
+            sources: [NewsSource(id: "source", title: "Source", site: url, feed: url)],
+            stories: [NewsStory(id: "story", sourceID: "source", title: "Headline", link: url, fetched: .distantPast)]
+        )
+        let data = try PropertyListEncoder().encode(snapshot)
+        XCTAssertEqual(try PropertyListDecoder().decode(NewsSnapshot.self, from: data), snapshot)
+    }
+
+    private func assertInvalidURLs(
+        in record: [String: Any],
+        fields: [String],
+        snapshotFields: ([String: Any]) -> [String: Any]
+    ) throws {
+        let invalidAddresses = [
+            "file:///private/story", "javascript:alert(1)", "https:///story", "/story",
+            "https://user:secret@example.com/story", "https://@example.com/story",
+            "https://%FF@example.com/story", "https://[::1/story",
+        ]
+
+        for field in fields {
+            for address in invalidAddresses {
+                var record = record
+                record[field] = address
+                var snapshot = snapshotFields(record)
+                snapshot["schemaVersion"] = 1
+                let data = try JSONSerialization.data(withJSONObject: snapshot)
+                XCTAssertThrowsError(try NewsSnapshot.decodeMigrating(data), "\(field): \(address)") { error in
+                    XCTAssertEqual(error as? NewsModelError, .invalidURL(field: field))
+                }
+            }
+        }
+    }
+
     func testCanonicalLinkDropsTrackingAndPreservesOtherQueryBytes() throws {
         let link = try XCTUnwrap(URL(string: "HTTPS://EXAMPLE.COM/Story?UTM_source=x&%75tm_medium=y&next=%2Fnews%3Fa%3D1&edition=2#top"))
         XCTAssertEqual(NewsStory.canonicalLink(link), "https://example.com/Story?next=%2Fnews%3Fa%3D1&edition=2")
@@ -200,6 +269,38 @@ final class NewsModelsTests: XCTestCase {
         XCTAssertEqual(id, "5f384e8f5d305fb0")
         XCTAssertNotEqual(id, NewsStory.makeID(guid: nil, link: nil, title: "Other headline", sourceID: "source"))
         XCTAssertNotEqual(id, NewsStory.makeID(guid: nil, link: nil, title: "Headline", sourceID: "other"))
+    }
+
+    func testStoryIDFallbackMatchesPinnedSHA1Vectors() {
+        // These inputs cover Unicode and padding on both sides of a SHA-1 block boundary.
+        let cases: [(title: String, sourceID: String, expected: String)] = [
+            ("", "", "3eb416223e9e69e6"),
+            ("Español — 東京", "Météo", "dbc03b5acf6bc055"),
+            (String(repeating: "x", count: 54), "", "38750d43496c8c78"),
+            (String(repeating: "x", count: 55), "", "2b6f7b870c76aecc"),
+            (String(repeating: "x", count: 62), "", "98207ba69a56e373"),
+            (String(repeating: "x", count: 63), "", "47e5db0e5cae09ee"),
+            (String(repeating: "x", count: 130), "source", "baba6d61a6e2d7ce"),
+        ]
+
+        for (title, sourceID, expected) in cases {
+            XCTAssertEqual(NewsStory.makeID(guid: nil, link: nil, title: title, sourceID: sourceID), expected)
+        }
+    }
+
+    func testPersistedFeedIDsScopeTheSameGUIDToDistinctSources() {
+        XCTAssertEqual(
+            NewsStory.makePersistedID(guid: "shared-guid", link: nil, title: "Headline", sourceID: "first"),
+            "first#shared-guid"
+        )
+        XCTAssertEqual(
+            NewsStory.makePersistedID(guid: "shared-guid", link: nil, title: "Headline", sourceID: "second"),
+            "second#shared-guid"
+        )
+        XCTAssertEqual(
+            NewsStory.makePersistedID(guid: nil, link: nil, title: "Headline", sourceID: "source"),
+            "source#5f384e8f5d305fb0"
+        )
     }
 
     func testPlayerOnlySourcePolicySurvivesSourceCreationAndCoding() throws {
