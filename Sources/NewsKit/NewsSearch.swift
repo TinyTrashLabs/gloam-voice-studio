@@ -30,9 +30,13 @@ public enum NewsQuery: Equatable, Sendable {
             guard let url = webURL(text), let host = url.host else {
                 return authority.endIndex < text.endIndex ? .invalid : .words(text)
             }
-            let labels = host.split(separator: ".")
-            guard labels.count >= 2, let suffix = labels.last else { return .words(text) }
-            let isDomain = suffix.count >= 2 && suffix.allSatisfy(\.isLetter)
+            let domain = host.hasSuffix(".") ? host.dropLast() : host[...]
+            let labels = domain.split(separator: ".", omittingEmptySubsequences: false)
+            guard domain.utf8.count <= 253, labels.count >= 2, let suffix = labels.last,
+                  labels.allSatisfy(isDNSLabel) else { return .words(text) }
+            // webURL canonicalization requires Foundation to decode the host, which
+            // rejects malformed IDNA labels before we inspect its ASCII spelling.
+            let isDomain = suffix.hasPrefix("xn--") || (suffix.count >= 2 && suffix.allSatisfy(\.isLetter))
             if (!url.path.isEmpty && url.path != "/") || url.query != nil {
                 let isIPv4 = labels.count == 4 && labels.allSatisfy { UInt8($0) != nil }
                 return isDomain || isIPv4 ? .page(url) : .words(text)
@@ -42,11 +46,16 @@ public enum NewsQuery: Equatable, Sendable {
             return .site(URL(string: "https://" + bare)!)
         }
         let name = text.lowercased()
-        if (2...30).contains(name.count), name.contains(where: \.isLetter),
-           name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) {
-            return .site(URL(string: "https://\(name).com")!)
+        if (2...30).contains(name.count), name.contains(where: \.isLetter), isDNSLabel(name[...]),
+           let url = webURL("\(name).com") {
+            return .site(url)
         }
         return .words(text)
+    }
+
+    private static func isDNSLabel(_ label: Substring) -> Bool {
+        (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-" &&
+            label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
     }
 
     private static func webURL(_ text: String) -> URL? {

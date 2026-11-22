@@ -21,6 +21,31 @@ final class LinkIntakeTests: XCTestCase {
         XCTAssertEqual(NewsQuery.classify("example.com/?story=1"), .page(URL(string: "https://example.com/?story=1")!))
     }
 
+    func testInternationalizedDomainsOfferCanonicalPageAndSiteActions() {
+        let page = URL(string: "https://example.xn--p1ai/news")!
+        let site = URL(string: "https://example.xn--p1ai")!
+        for host in ["example.xn--p1ai", "example.рф"] {
+            XCTAssertEqual(NewsQuery.classify(host + "/news"), .page(page), host)
+            XCTAssertEqual(LinkIntakeDecision.decide(host + "/news"),
+                           .pasteStory(url: page, id: "user-links#19fb5d5b94f472eb"), host)
+            XCTAssertEqual(NewsQuery.classify(host), .site(site), host)
+        }
+    }
+
+    func testSchemeLessHostsRequirePlausibleDNSLabels() {
+        let longestLabel = String(repeating: "a", count: 63)
+        for host in ["-daily.example", "daily-.example", "daily..example", "daily_news.example",
+                     "daily.xn--", "daily.xn--a", "daily.xn--p1ai-", "daily.a1", "daily.c",
+                     longestLabel + "a.example", Array(repeating: longestLabel, count: 4).joined(separator: ".")] {
+            XCTAssertEqual(LinkIntakeDecision.decide(host + "/news"), .reject, host)
+        }
+        for name in ["-daily", "daily-", "xn--a"] {
+            XCTAssertEqual(NewsQuery.classify(name), .words(name), name)
+        }
+        XCTAssertEqual(NewsQuery.classify("daily-news2.example./news"),
+                       .page(URL(string: "https://daily-news2.example./news")!))
+    }
+
     func testIntakeAcceptsHTTPAndHTTPSAndNormalizesTracking() {
         XCTAssertEqual(LinkIntakeDecision.decide("http://EXAMPLE.com/a?utm_source=rss#top"),
                        .pasteStory(url: URL(string: "http://example.com/a")!, id: "user-links#5bd48fa66118084c"))
