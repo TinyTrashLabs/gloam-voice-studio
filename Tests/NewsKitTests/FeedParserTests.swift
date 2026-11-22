@@ -7,6 +7,49 @@ final class FeedParserTests: XCTestCase {
     private func parse(_ xml: String, limits: FeedFetchLimits = .init()) throws -> NewsFeed {
         try NewsFeedParser(limits: limits).parse(data: Data(xml.utf8), sourceID: "source", fetchedAt: fetched)
     }
+    func testRelativeLinkExpansionAndRetainedAttributesConsumeTextBudget() throws {
+        let base = "https://example.com/" + String(repeating: "a", count: 80) + "/"
+        let entries = (0..<8).map { "<entry><link href=\"p\($0)\"/></entry>" }.joined()
+        let xml = "<feed xml:base=\"\(base)\">\(entries)</feed>"
+        XCTAssertThrowsError(try parse(xml, limits: .init(maxTextBytes: 300))) { error in
+            XCTAssertEqual(error as? FeedParseError, .textLimit)
+        }
+        let rss = "<rss xml:base=\"\(base)\"><channel>" + (0..<8).map { "<item><link>p\($0)</link></item>" }.joined() + "</channel></rss>"
+        XCTAssertThrowsError(try parse(rss, limits: .init(maxTextBytes: 300))) { error in
+            XCTAssertEqual(error as? FeedParseError, .textLimit)
+        }
+        let artwork = "<rss xmlns:media=\"http://search.yahoo.com/mrss/\"><channel><item><media:thumbnail url=\"\(base)\"/></item></channel></rss>"
+        XCTAssertThrowsError(try parse(artwork, limits: .init(maxTextBytes: 50))) { error in
+            XCTAssertEqual(error as? FeedParseError, .textLimit)
+        }
+    }
+    func testDeclarationLiteralsInCDATAAndCommentsAreAccepted() throws {
+        let xml = "<rss><!-- <!DOCTYPE html> <!ENTITY literal> --><channel><item><title><![CDATA[Literal <!DOCTYPE html> and <!ENTITY example>]]></title></item></channel></rss>"
+        XCTAssertEqual(try parse(xml).stories.first?.title, "Literal <!DOCTYPE html> and <!ENTITY example>")
+        for declaration in ["<!DOCTYPE rss>", "<!DOCTYPE rss SYSTEM \"https://example.com/external.dtd\">", "<!DOCTYPE rss [<!ENTITY x 'expanded'>]>"] {
+            for data in [Data((declaration + "<rss/>").utf8), ("<?xml version=\"1.0\" encoding=\"UTF-16\"?>" + declaration + "<rss/>").data(using: .utf16)!] {
+                XCTAssertThrowsError(try NewsFeedParser.parse(data: data, sourceID: "s", fetchedAt: fetched)) { error in
+                    XCTAssertEqual(error as? FeedParseError, .entitiesForbidden)
+                }
+            }
+        }
+    }
+    func testArticleProseKeepsParagraphsAndDropsNavigationFooterAndPromotions() throws {
+        let first = "First paragraph. " + Array(repeating: "The research team reported several useful findings today.", count: 10).joined(separator: " ")
+        let second = "Second paragraph. " + Array(repeating: "The observations will inform further studies in this field.", count: 10).joined(separator: " ")
+        let html = "<nav><p>Navigation promotion. Read all our other stories and subscribe today.</p></nav><article><p>\(first)</p><p>\(second)</p><p class='newsletter'>Sign up for our newsletter to get the latest updates every morning.</p><footer><p>Footer promotion. Subscribe to receive our special offers every week.</p></footer></article>"
+        let xml = "<feed><subtitle><![CDATA[<p>First line.</p><p>Second line. https://example.com</p>]]></subtitle><entry><content><![CDATA[\(html)]]></content></entry></feed>"
+        let feed = try parse(xml)
+        XCTAssertEqual(feed.summary, "First line. Second line. https://example.com")
+        let full = try XCTUnwrap(feed.stories.first?.fullText)
+        XCTAssertEqual(full, first + "\n\n" + second)
+    }
+    func testShortParagraphFallbackAlsoExcludesNonArticleText() throws {
+        let paragraphs = (0..<26).map { "Short sentence number \($0) is here." }
+        let html = "<nav>Navigation promotion.</nav>" + paragraphs.map { "<p>\($0)</p>" }.joined() + "<footer>Footer promotion.</footer><p>Subscribe to our newsletter today.</p>"
+        let xml = "<feed><entry><content><![CDATA[\(html)]]></content></entry></feed>"
+        XCTAssertEqual(try parse(xml).stories.first?.fullText, paragraphs.joined(separator: "\n\n"))
+    }
     func testRSSPreservesCDATAContentDateArtworkAndScopedIdentity() throws {
         let feed = try NewsFeedParser(feedURL: URL(string: "https://www.nasa.gov/feed")!).parse(
             data: fixture("rss"), sourceID: "nasa", fetchedAt: fetched)

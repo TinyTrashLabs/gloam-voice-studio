@@ -3,6 +3,32 @@ import NewsKit
 import XCTest
 
 final class FeedDiscoveryTests: XCTestCase, @unchecked Sendable {
+    func testTerminalParserRejectionsStopDiscoveryWithoutFurtherRequests() async throws {
+        let cases: [(Data, FeedFetchLimits, FeedParseError)] = [
+            (fixture("hostile"), .init(), .entitiesForbidden),
+            (Data("<rss><channel><item/></channel></rss>".utf8), .init(maxXMLDepth: 2), .depthLimit),
+            (Data("<rss><channel><item/><item/></channel></rss>".utf8), .init(maxItems: 1), .itemLimit),
+            (Data("<rss><channel><title>long title</title></channel></rss>".utf8), .init(maxTextBytes: 3), .textLimit)
+        ]
+        for (data, limits, expected) in cases {
+            for fallback in [false, true] {
+                let fetcher = RejectedFeedFetcher(data: data, firstPage: fallback)
+                do {
+                    _ = try await FeedDiscovery(fetcher: fetcher, limits: limits).discover(URL(string: "https://example.com/start")!)
+                    XCTFail("rejected feed was accepted")
+                } catch { XCTAssertEqual(error as? FeedParseError, expected) }
+                let count = await fetcher.count
+                XCTAssertEqual(count, fallback ? 2 : 1)
+            }
+        }
+        let oversized = RejectedFeedFetcher(data: Data(repeating: 65, count: 9), firstPage: true)
+        do {
+            _ = try await FeedDiscovery(fetcher: oversized, limits: .init(maxResponseBytes: 8)).discover(URL(string: "https://example.com/start")!)
+            XCTFail("oversized fallback was accepted")
+        } catch { XCTAssertEqual(error as? FeedDiscoveryError, .responseTooLarge) }
+        let count = await oversized.count
+        XCTAssertEqual(count, 2)
+    }
     func testDirectFeedUsesFinalRedirectURLAndResolvesRelativeStories() async throws {
         let fetcher = FixtureFetcher { request in
             NewsFetchResponse(data: Data("<rss><channel><item><link>/story</link></item></channel></rss>".utf8), finalURL: URL(string: "https://final.example/rss")!)
@@ -14,7 +40,7 @@ final class FeedDiscoveryTests: XCTestCase, @unchecked Sendable {
     func testAlternateLinkResolvesAgainstRedirectedPageAndReturnsRedirectedFeed() async throws {
         let fetcher = FixtureFetcher { request in
             if request.url.host == "start.example" {
-                return NewsFetchResponse(data: fixture("discovery"), finalURL: URL(string: "https://page.example/home")!)
+                return NewsFetchResponse(data: Data("<!DOCTYPE html>".utf8) + fixture("discovery"), finalURL: URL(string: "https://page.example/home")!)
             }
             guard request.url.absoluteString == "https://page.example/updates?x=1&y=2" else { throw TestFailure.unexpectedRequest }
             return NewsFetchResponse(data: fixture("rdf"), finalURL: URL(string: "https://feed.example/final")!)
@@ -77,5 +103,17 @@ private actor OrderedFetcher: NewsFetching {
     func fetch(_ request: NewsFetchRequest) async throws -> NewsFetchResponse {
         visited.append(request.url.path)
         return NewsFetchResponse(data: request.url.path == "/feed.xml" ? fixture("rdf") : Data("<html/>".utf8), finalURL: request.url)
+    }
+}
+
+private actor RejectedFeedFetcher: NewsFetching {
+    let data: Data
+    let firstPage: Bool
+    var count = 0
+    init(data: Data, firstPage: Bool) { self.data = data; self.firstPage = firstPage }
+    func fetch(_ request: NewsFetchRequest) async throws -> NewsFetchResponse {
+        count += 1
+        let body = firstPage && count == 1 ? Data("<html/>".utf8) : data
+        return NewsFetchResponse(data: body, finalURL: request.url)
     }
 }

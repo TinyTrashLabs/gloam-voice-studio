@@ -81,7 +81,7 @@ public struct FeedDiscovery: Sendable {
         try Task.checkCancellation()
         guard let start = FeedDiscoveryPolicy.upgraded(url) else { throw FeedDiscoveryError.invalidURL }
         let response = try await response(for: start)
-        if let feed = parse(response, sourceID: sourceID, fetchedAt: fetchedAt) {
+        if let feed = try parse(response, sourceID: sourceID, fetchedAt: fetchedAt) {
             return DiscoveredFeed(feedURL: response.finalURL, feed: feed)
         }
         let html = Self.decodePage(response)
@@ -95,10 +95,12 @@ public struct FeedDiscovery: Sendable {
             try Task.checkCancellation()
             do {
                 let result = try await self.response(for: candidate)
-                if let feed = parse(result, sourceID: sourceID, fetchedAt: fetchedAt) {
+                if let feed = try parse(result, sourceID: sourceID, fetchedAt: fetchedAt) {
                     return DiscoveredFeed(feedURL: result.finalURL, feed: feed)
                 }
             } catch is CancellationError { throw CancellationError() }
+            catch let error as FeedParseError { throw error }
+            catch FeedDiscoveryError.responseTooLarge { throw FeedDiscoveryError.responseTooLarge }
             catch { try Task.checkCancellation() }
         }
         throw FeedDiscoveryError.notFound
@@ -117,9 +119,12 @@ public struct FeedDiscovery: Sendable {
         return response
     }
 
-    private func parse(_ response: NewsFetchResponse, sourceID: String?, fetchedAt: Date) -> NewsFeed? {
-        try? NewsFeedParser(limits: limits, feedURL: response.finalURL)
-            .parse(data: response.data, sourceID: sourceID ?? response.finalURL.absoluteString, fetchedAt: fetchedAt)
+    private func parse(_ response: NewsFetchResponse, sourceID: String?, fetchedAt: Date) throws -> NewsFeed? {
+        do {
+            return try NewsFeedParser(limits: limits, feedURL: response.finalURL)
+                .parse(data: response.data, sourceID: sourceID ?? response.finalURL.absoluteString, fetchedAt: fetchedAt)
+        } catch FeedParseError.notFeed { return nil }
+        catch FeedParseError.malformedXML { return nil }
     }
 
     private static func decodePage(_ response: NewsFetchResponse) -> String {
