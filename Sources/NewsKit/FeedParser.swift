@@ -63,9 +63,10 @@ public struct NewsFeedParser: Sendable {
             .replacingOccurrences(of: "\0", with: "")
             .replacingOccurrences(of: #"(?s)<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>"#,
                                   with: " ", options: .regularExpression)
-        // Ordinary HTML5 pages may declare their HTML doctype. They are discovery
-        // input, never XML feeds, and are not handed to XMLParser at all.
-        if declarationScan.range(of: #"(?is)^\s*(?:<!DOCTYPE\s+html\s*>\s*)?<html\b"#,
+        // HTML5 permits omitted html/head start tags. Recognize its simple doctype
+        // followed by an HTML root/head/body tag without admitting XML DTD subsets.
+        // These pages are discovery input and are never handed to XMLParser.
+        if declarationScan.range(of: #"(?is)^\s*(?:<!DOCTYPE\s+html\s*>\s*<(?:html|head|body|title|meta|link|style|script)\b|<html\b)"#,
                                  options: .regularExpression) != nil { throw FeedParseError.notFeed }
         guard declarationScan.range(of: "<!DOCTYPE", options: .caseInsensitive) == nil,
               declarationScan.range(of: "<!ENTITY", options: .caseInsensitive) == nil else {
@@ -724,9 +725,9 @@ enum FeedText {
     /// an empty <article> above the text; a live blog is one <article> per
     /// post inside <main>.
     static func storyContainer(in s: String) -> String {
-        // Prose is measured once, as sentence-sized <p>s, then summed per
-        // candidate: a live blog has 150 <article>s, and running the whole
-        // paragraph pipeline on each cost a second.
+        // Regex matches arrive in document order. Index their UTF-16 offsets and
+        // character-count prefix sums once; each candidate then needs only two
+        // binary searches, rather than a scan across every paragraph.
         let ns = s as NSString
         let all = NSRange(location: 0, length: ns.length)
         let pattern = "<p\\b\(attrs)>([\\s\\S]*?)</p>"
@@ -738,14 +739,31 @@ enum FeedText {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 return text.count > 40 ? (m.range.location, text.count) : nil
             } ?? []
-        let whole = prose.reduce(0) { $0 + $1.chars }
+        let offsets = prose.map(\.at)
+        var prefixSums = [0]
+        prefixSums.reserveCapacity(prose.count + 1)
+        for paragraph in prose { prefixSums.append(prefixSums.last! + paragraph.chars) }
+        let whole = prefixSums.last!
+        func lowerBound(_ offset: Int) -> Int {
+            var low = 0
+            var high = offsets.count
+            while low < high {
+                let middle = low + (high - low) / 2
+                if offsets[middle] < offset { low = middle + 1 }
+                else { high = middle }
+            }
+            return low
+        }
+        func characters(in range: NSRange) -> Int {
+            prefixSums[lowerBound(NSMaxRange(range))] - prefixSums[lowerBound(range.location)]
+        }
         for tag in ["article", "main"] {
             let candidates = elements(named: tag, in: s)
             guard !candidates.isEmpty else { continue }
             // No <p> prose to measure: the first one, as before.
             guard whole > 0 else { return ns.substring(with: candidates.min { $0.location < $1.location }!) }
             let best = candidates
-                .map { r in (range: r, chars: prose.filter { NSLocationInRange($0.at, r) }.reduce(0) { $0 + $1.chars }) }
+                .map { r in (range: r, chars: characters(in: r)) }
                 .max { $0.chars < $1.chars }!
             if Double(best.chars) >= Double(whole) * storyShare { return ns.substring(with: best.range) }
         }

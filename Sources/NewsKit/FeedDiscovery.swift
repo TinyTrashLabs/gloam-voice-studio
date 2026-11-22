@@ -111,6 +111,8 @@ public struct FeedDiscovery: Sendable {
         let response: NewsFetchResponse
         do { response = try await fetcher.fetch(.init(url: url, limits: limits)) }
         catch is CancellationError { throw CancellationError() }
+        catch let error as FeedParseError { throw error }
+        catch FeedDiscoveryError.responseTooLarge { throw FeedDiscoveryError.responseTooLarge }
         catch { try Task.checkCancellation(); throw FeedDiscoveryError.fetchFailed }
         try Task.checkCancellation()
         guard safeURL(response.finalURL) != nil else { throw FeedDiscoveryError.invalidURL }

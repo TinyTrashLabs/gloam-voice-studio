@@ -3,6 +3,34 @@ import NewsKit
 import XCTest
 
 final class FeedDiscoveryTests: XCTestCase, @unchecked Sendable {
+    func testFetcherThrownTerminalErrorsEscapeFirstFallbackUnchanged() async throws {
+        let errors: [any Error & Sendable] = [FeedDiscoveryError.responseTooLarge, FeedParseError.responseTooLarge,
+                                             FeedParseError.entitiesForbidden, FeedParseError.depthLimit,
+                                             FeedParseError.itemLimit, FeedParseError.textLimit]
+        for expected in errors {
+            let fetcher = ThrowingLimitFetcher(error: expected)
+            do {
+                _ = try await FeedDiscovery(fetcher: fetcher).discover(URL(string: "https://example.com/start")!)
+                XCTFail("terminal fetch error was swallowed")
+            } catch {
+                if let expected = expected as? FeedParseError { XCTAssertEqual(error as? FeedParseError, expected) }
+                else { XCTAssertEqual(error as? FeedDiscoveryError, .responseTooLarge) }
+            }
+            let count = await fetcher.count
+            XCTAssertEqual(count, 2)
+        }
+    }
+    func testHTML5AlternateDiscoveryWithOmittedHTMLStartTag() async throws {
+        let page = "<!DOCTYPE html><head><link rel='alternate' type='application/rss+xml' href='/updates'></head><body>Home"
+        let fetcher = FixtureFetcher { request in
+            if request.url.path == "/start" { return NewsFetchResponse(data: Data(page.utf8), finalURL: request.url) }
+            guard request.url.path == "/updates" else { throw TestFailure.unexpectedRequest }
+            return NewsFetchResponse(data: fixture("rdf"), finalURL: request.url)
+        }
+        let result = try await FeedDiscovery(fetcher: fetcher).discover(URL(string: "https://example.com/start")!)
+        XCTAssertEqual(result.feedURL.absoluteString, "https://example.com/updates")
+        XCTAssertEqual(result.feed.stories.first?.title, "One")
+    }
     func testTerminalParserRejectionsStopDiscoveryWithoutFurtherRequests() async throws {
         let cases: [(Data, FeedFetchLimits, FeedParseError)] = [
             (fixture("hostile"), .init(), .entitiesForbidden),
@@ -115,5 +143,16 @@ private actor RejectedFeedFetcher: NewsFetching {
         count += 1
         let body = firstPage && count == 1 ? Data("<html/>".utf8) : data
         return NewsFetchResponse(data: body, finalURL: request.url)
+    }
+}
+
+private actor ThrowingLimitFetcher: NewsFetching {
+    let error: any Error & Sendable
+    var count = 0
+    init(error: any Error & Sendable) { self.error = error }
+    func fetch(_ request: NewsFetchRequest) async throws -> NewsFetchResponse {
+        count += 1
+        if count == 1 { return NewsFetchResponse(data: Data("<html/>".utf8), finalURL: request.url) }
+        throw error
     }
 }

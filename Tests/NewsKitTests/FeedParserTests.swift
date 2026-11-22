@@ -1,11 +1,23 @@
 import Foundation
-import NewsKit
+@testable import NewsKit
 import XCTest
 
 final class FeedParserTests: XCTestCase {
     private let fetched = Date(timeIntervalSince1970: 100)
     private func parse(_ xml: String, limits: FeedFetchLimits = .init()) throws -> NewsFeed {
         try NewsFeedParser(limits: limits).parse(data: Data(xml.utf8), sourceID: "source", fetchedAt: fetched)
+    }
+    func testArticleSelectionScalesAcrossManyParagraphsAndCandidates() {
+        // This is the HTML body of a large CDATA feed item. Time only container
+        // selection so the bound measures scoring rather than unrelated cleanup.
+        let paragraph = "A sentence with enough characters to count as article prose for container selection."
+        let html = String(repeating: "<article><p>\(paragraph)</p></article>", count: 10_000)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let selected = FeedText.storyContainer(in: html)
+        let elapsed = start.duration(to: clock.now)
+        XCTAssertEqual(selected, html)
+        XCTAssertLessThan(elapsed, .seconds(2), "Article scoring must avoid a paragraph scan per candidate")
     }
     func testRelativeLinkExpansionAndRetainedAttributesConsumeTextBudget() throws {
         let base = "https://example.com/" + String(repeating: "a", count: 80) + "/"
