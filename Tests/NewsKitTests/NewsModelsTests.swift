@@ -289,17 +289,48 @@ final class NewsModelsTests: XCTestCase {
     }
 
     func testPersistedFeedIDsScopeTheSameGUIDToDistinctSources() {
-        XCTAssertEqual(
-            NewsStory.makePersistedID(guid: "shared-guid", link: nil, title: "Headline", sourceID: "first"),
-            "first#shared-guid"
-        )
-        XCTAssertEqual(
-            NewsStory.makePersistedID(guid: "shared-guid", link: nil, title: "Headline", sourceID: "second"),
-            "second#shared-guid"
-        )
+        let first = NewsStory.makePersistedID(guid: "shared-guid", link: nil, title: "Headline", sourceID: "first")
+        let second = NewsStory.makePersistedID(guid: "shared-guid", link: nil, title: "Headline", sourceID: "second")
+        XCTAssertNotEqual(first, second)
+    }
+
+    func testPersistedFeedIDIncludesTheExactLegacyFallback() {
         XCTAssertEqual(
             NewsStory.makePersistedID(guid: nil, link: nil, title: "Headline", sourceID: "source"),
-            "source#5f384e8f5d305fb0"
+            "v1:6:c291cmNl:fallback:16:NWYzODRlOGY1ZDMwNWZiMA=="
+        )
+    }
+
+    func testPersistedFeedIDsDistinguishSeparatorsInSourceAndToken() {
+        let first = NewsStory.makePersistedID(guid: "c", link: nil, title: "Headline", sourceID: "a#b")
+        let second = NewsStory.makePersistedID(guid: "b#c", link: nil, title: "Headline", sourceID: "a")
+        XCTAssertNotEqual(first, second)
+    }
+
+    func testPersistedFeedIDsDistinguishGUIDFromTheSameCanonicalURLToken() throws {
+        let guid = "https://example.com/story"
+        let link = try XCTUnwrap(URL(string: "https://example.com/story?utm_source=sample#top"))
+        let guidID = NewsStory.makePersistedID(guid: guid, link: nil, title: "Headline", sourceID: "source")
+        let urlID = NewsStory.makePersistedID(guid: nil, link: link, title: "Headline", sourceID: "source")
+
+        XCTAssertNotEqual(guidID, urlID)
+        XCTAssertEqual(urlID, "v1:6:c291cmNl:url:25:aHR0cHM6Ly9leGFtcGxlLmNvbS9zdG9yeQ==")
+    }
+
+    func testPersistedFeedIDLengthsCountUTF8Bytes() {
+        XCTAssertEqual(
+            NewsStory.makePersistedID(guid: "β:🎙", link: nil, title: "Headline", sourceID: "é#"),
+            "v1:3:w6kj:guid:7:zrI68J+OmQ=="
+        )
+    }
+
+    func testPersistedFeedIDsPreserveDifferentUTF8WithTheSameUnicodeNormalization() {
+        let first = "a\u{0301}\u{0323}"
+        let second = "a\u{0323}\u{0301}"
+        XCTAssertEqual(first, second)
+        XCTAssertNotEqual(
+            NewsStory.makePersistedID(guid: first, link: nil, title: "Headline", sourceID: "source"),
+            NewsStory.makePersistedID(guid: second, link: nil, title: "Headline", sourceID: "source")
         )
     }
 

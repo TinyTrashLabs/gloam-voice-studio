@@ -227,15 +227,33 @@ public struct NewsStory: Codable, Hashable, Identifiable, Sendable {
     /// The iOS-compatible feed-local token. Prefers the GUID, then the canonical
     /// link, then the stable title/source hash. Use `makePersistedID` to key saved stories.
     public static func makeID(guid: String?, link: URL?, title: String, sourceID: String) -> String {
-        if let guid, !guid.isEmpty { return guid }
-        if let link, let canonical = canonicalLink(link) { return canonical }
-        return LegacyStoryID.prefix(for: "\(title)|\(sourceID)")
+        feedToken(guid: guid, link: link, title: title, sourceID: sourceID).value
     }
 
     /// The source-scoped ID used for feed stories and their saved listener state.
+    /// Its format is `v1:<source byte count>:<source base64>:<kind>:<token byte count>:<token base64>`.
+    /// Kind is `guid`, `url`, or `fallback`. Lengths count the original UTF-8 bytes,
+    /// which the Base64 fields preserve in Swift string keys.
     public static func makePersistedID(guid: String?, link: URL?, title: String, sourceID: String) -> String {
-        let token = makeID(guid: guid, link: link, title: title, sourceID: sourceID)
-        return "\(sourceID)#\(token)"
+        let token = feedToken(guid: guid, link: link, title: title, sourceID: sourceID)
+        return "v1:\(frame(sourceID)):\(token.kind.rawValue):\(frame(token.value))"
+    }
+
+    private enum FeedTokenKind: String {
+        case guid, url, fallback
+    }
+
+    private static func feedToken(
+        guid: String?, link: URL?, title: String, sourceID: String
+    ) -> (kind: FeedTokenKind, value: String) {
+        if let guid, !guid.isEmpty { return (.guid, guid) }
+        if let link, let canonical = canonicalLink(link) { return (.url, canonical) }
+        return (.fallback, LegacyStoryID.prefix(for: "\(title)|\(sourceID)"))
+    }
+
+    private static func frame(_ value: String) -> String {
+        let bytes = Data(value.utf8)
+        return "\(bytes.count):\(bytes.base64EncodedString())"
     }
 
     /// Canonicalizes an HTTP(S) address by lowercasing its scheme and host and
