@@ -151,7 +151,8 @@ let package = Package(
         ),
         .testTarget(
             name: "NewsKitTests",
-            dependencies: ["NewsKit"]
+            dependencies: ["NewsKit"],
+            resources: [.copy("Fixtures")]
         ),
         // Header-only: vendors sherpa-onnx's c-api.h for the C struct layouts.
         // The dylib is fetched by scripts/fetch-pocket-tts.sh and dlopen'd at
