@@ -86,8 +86,9 @@ public struct NewsFeedParser: Sendable {
         guard delegate.isFeed else { throw FeedParseError.notFeed }
         let title = delegate.feedTitle.flatMap { Self.clean($0) }
         let language = delegate.language.flatMap { Self.clean($0) }
-        let stories = delegate.items.map { raw in
+        let stories = delegate.items.compactMap { raw -> NewsStory? in
             let item = Self.build(raw, feedTitle: title)
+            guard StoryRules.readableTitle(item.title) else { return nil }
             return NewsStory(id: NewsStory.makePersistedID(guid: item.guid, link: item.link, title: item.title, sourceID: sourceID),
                              sourceID: sourceID, title: item.title, link: item.link, excerpt: item.excerpt,
                              fullText: item.fullText, published: item.published, fetched: fetchedAt,

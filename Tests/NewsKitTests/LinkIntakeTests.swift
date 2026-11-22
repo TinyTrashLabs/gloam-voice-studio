@@ -44,6 +44,20 @@ final class LinkIntakeTests: XCTestCase {
         XCTAssertNil(LinkIntakeDecision.storyID(for: URL(string: "file:///private/story")!))
     }
 
+    func testTerminalDNSRootDotHonorsNPRPolicyWithoutAdmittingLookalikes() {
+        for address in ["https://npr.org./story", "https://WWW.NPR.ORG./story", "https://feeds.npr.org./story"] {
+            let url = URL(string: address)!
+            let canonical = URL(string: address.lowercased())!
+            XCTAssertEqual(LinkIntakeDecision.decide(address), .openPlayerOnly(canonical))
+            XCTAssertTrue(NewsSource(id: "npr", title: "NPR", site: url, feed: url).playerOnly)
+        }
+        for address in ["https://npr.org.evil.example./story", "https://notnpr.org./story"] {
+            let url = URL(string: address)!
+            guard case .pasteStory = LinkIntakeDecision.decide(address) else { return XCTFail("Not an NPR host") }
+            XCTAssertFalse(NewsSource(id: "other", title: "Other", site: url, feed: url).playerOnly)
+        }
+    }
+
     func testNPRAndPublisherSourcePolicyReturnPlayerOnly() {
         let source = NewsSource(id: "player", title: "Publisher", site: URL(string: "https://publisher.example")!,
                                 feed: URL(string: "https://publisher.example/feed")!, playerOnly: true)

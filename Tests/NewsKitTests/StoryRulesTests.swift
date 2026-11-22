@@ -64,6 +64,35 @@ final class StoryRulesTests: XCTestCase {
         XCTAssertEqual(result, expected)
     }
 
+    func testNewerSyndicatedCopyKeepsEstablishedIdentityAndListenerState() throws {
+        let originalID = NewsStory.makePersistedID(guid: "original", link: nil, title: "Election results arrive", sourceID: "first")
+        let syndicatedID = NewsStory.makePersistedID(guid: "copy", link: nil, title: "Election results arrive", sourceID: "second")
+        XCTAssertNotEqual(originalID, syndicatedID)
+        let original = story(originalID, source: "first", title: "Election results arrive", age: 100,
+                             link: "https://example.com/election")
+        let newerCopy = story(syndicatedID, source: "second", title: "Election results arrive", age: 1,
+                             link: "https://example.com/election?utm_source=syndication")
+        let state = NewsStoryState(id: originalID, heard: true, passed: true, heardAt: now,
+                                   heardAs: "WHOLE STORY", voice: "dot", language: "es", radio: true,
+                                   radioDuration: "4:20", radioEmbed: URL(string: "https://example.com/player"),
+                                   radioChecked: true)
+        let result = StoryRules.merge(existing: NewsSnapshot(stories: [original], states: [originalID: state]),
+                                     incoming: [newerCopy], now: now, limits: .standard)
+        XCTAssertEqual(result.stories.map(\.id), [originalID])
+        XCTAssertEqual(result.stories.first?.also, ["second"])
+        let visibleID = try XCTUnwrap(result.stories.first?.id)
+        XCTAssertEqual(result.states[visibleID], state)
+        XCTAssertTrue(StoryRules.newStories(result.stories, states: result.states, lastBriefing: nil, now: now).isEmpty)
+
+        // Title-only syndication has the same identity guarantee when outlets use distinct URLs.
+        var differentURL = newerCopy
+        differentURL.link = URL(string: "https://second.example/copy")
+        let titleResult = StoryRules.merge(existing: NewsSnapshot(stories: [original], states: [originalID: state]),
+                                          incoming: [differentURL], now: now, limits: .standard)
+        XCTAssertEqual(titleResult.stories.map(\.id), [originalID])
+        XCTAssertEqual(titleResult.states[try XCTUnwrap(titleResult.stories.first?.id)], state)
+    }
+
     func testDeletedStoriesStaySuppressedAcrossRefreshAndFreshnessFiltering() {
         let deleted = story("deleted", title: "Deleted story")
         let snapshot = NewsSnapshot(states: ["deleted": .init(id: "deleted", deleted: true)])

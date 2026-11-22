@@ -11,13 +11,13 @@ public enum NewsQuery: Equatable, Sendable {
     public static func classify(_ text: String) -> NewsQuery {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .empty }
-        let explicit = text.contains(":") || text.contains("@") || text.hasPrefix("/")
+        let explicit = addressShaped(text)
         guard !text.contains(where: \.isWhitespace) else {
             return explicit ? .invalid : .words(text)
         }
-        if explicit || text.contains("/") || text.contains("?") || text.contains("#") {
+        if explicit {
             guard let url = webURL(text) else { return .invalid }
-            if explicit || (!url.path.isEmpty && url.path != "/") || url.query != nil {
+            if text.contains("://") || (!url.path.isEmpty && url.path != "/") || url.query != nil {
                 return .page(url)
             }
         }
@@ -35,6 +35,19 @@ public enum NewsQuery: Equatable, Sendable {
             return .site(URL(string: "https://\(name).com")!)
         }
         return .words(text)
+    }
+
+    /// Punctuation alone is ordinary search text. Recognize explicit addresses and
+    /// known scheme payloads before rejecting unsafe or malformed URL-shaped input.
+    private static func addressShaped(_ text: String) -> Bool {
+        if text.hasPrefix("/") { return true }
+        if text.range(of: #"^(?:[a-z][a-z0-9+.\-]*://|(?:https?|file|javascript|data|ftp|mailto|tel|wss?|vbscript):\S)"#,
+                      options: [.regularExpression, .caseInsensitive]) != nil { return true }
+        let first = text.split(whereSeparator: \.isWhitespace).first ?? ""
+        let host = first.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        if let at = host.firstIndex(of: "@"), at != host.startIndex,
+           host.index(after: at) < host.endIndex { return true }
+        return host.count < first.count && host.contains(".")
     }
 
     private static func webURL(_ text: String) -> URL? {
@@ -59,8 +72,7 @@ public enum LinkIntakeDecision: Equatable, Sendable {
         case let .site(url):
             return .addSite(url)
         case let .page(url):
-            let host = url.host?.lowercased() ?? ""
-            if source?.playerOnly == true || host == "npr.org" || host.hasSuffix(".npr.org") {
+            if source?.playerOnly == true || NewsSource.isNPR(url) {
                 return .openPlayerOnly(url)
             }
             guard let id = storyID(for: url) else { return .reject }

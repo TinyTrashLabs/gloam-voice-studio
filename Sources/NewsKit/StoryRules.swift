@@ -52,8 +52,13 @@ public enum StoryRules {
             counts[story.sourceID] = count + 1
             return true
         }
+        // A syndicated refresh must keep the ID whose listener state is already visible.
+        // Prefer established rows while choosing a representative, then restore date order.
+        let establishedIDs = Set(existing.stories.map(\.id))
+        let representativesFirst = bounded.filter { establishedIDs.contains($0.id) }
+            + bounded.filter { !establishedIDs.contains($0.id) }
         var kept: [(story: NewsStory, tokens: Set<String>, link: String?)] = []
-        for story in bounded {
+        for story in representativesFirst {
             let tokens = significantTokens(story.title)
             let link = story.link.flatMap(NewsStory.canonicalLink)
             if story.sourceID != NewsSource.linksSourceID,
@@ -71,7 +76,7 @@ public enum StoryRules {
                 kept.append((row, tokens, link))
             }
         }
-        snapshot.stories = kept.map(\.story).filter { existing.states[$0.id]?.deleted != true }
+        snapshot.stories = newestFirst(kept.map(\.story).filter { existing.states[$0.id]?.deleted != true })
         return snapshot
     }
 

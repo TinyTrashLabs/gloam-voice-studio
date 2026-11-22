@@ -70,8 +70,10 @@ public struct NewsSource: Codable, Hashable, Identifiable, Sendable {
         !isLinks && (playerOnlyByTerms || Self.isNPR(site) || Self.isNPR(feed))
     }
 
-    private static func isNPR(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
+    static func isNPR(_ url: URL) -> Bool {
+        guard var host = url.host?.lowercased() else { return false }
+        // A terminal dot denotes the DNS root, not a different publisher.
+        if host.hasSuffix(".") { host.removeLast() }
         return host == "npr.org" || host.hasSuffix(".npr.org")
     }
 

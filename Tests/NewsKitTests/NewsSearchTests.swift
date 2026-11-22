@@ -83,6 +83,20 @@ final class NewsSearchTests: XCTestCase {
         XCTAssertEqual(NewsSearch.query("medico", scope: .stories, snapshot: stateWithMore, episodes: []).stories.count, 5)
     }
 
+    func testPunctuatedTextStillMatchesExactStoryAndEpisodeTitles() {
+        for title in ["Election: results", "Who's ahead? A/B tests", "At home @ noon", "Election:results",
+                      "@newsdesk", "Why https://example.com changed"] {
+            let story = NewsStory(id: "punctuated", sourceID: NewsSource.linksSourceID, title: title, fetched: now)
+            let doc = NewsSearch.EpisodeDoc(id: episodeID, title: title)
+            let result = NewsSearch.query(title, scope: .all, snapshot: NewsSnapshot(stories: [story]), episodes: [doc])
+            XCTAssertEqual(NewsQuery.classify(title), .words(title))
+            XCTAssertEqual(result.stories.map(\.id), ["punctuated"], title)
+            XCTAssertEqual(result.episodes.map(\.id), [episodeID], title)
+            XCTAssertNil(result.link)
+            XCTAssertNil(result.lookup)
+        }
+    }
+
     func testLookupAppearsForUnknownSiteNamesButNotKnownSitesOrPageLinks() {
         XCTAssertNil(NewsSearch.query("medico", scope: .all, snapshot: snapshot(), episodes: []).lookup)
         XCTAssertEqual(NewsSearch.query("aeon", scope: .all, snapshot: snapshot(), episodes: []).lookup, "aeon.com")

@@ -59,7 +59,7 @@ final class FeedDiscoveryTests: XCTestCase, @unchecked Sendable {
     }
     func testDirectFeedUsesFinalRedirectURLAndResolvesRelativeStories() async throws {
         let fetcher = FixtureFetcher { request in
-            NewsFetchResponse(data: Data("<rss><channel><item><link>/story</link></item></channel></rss>".utf8), finalURL: URL(string: "https://final.example/rss")!)
+            NewsFetchResponse(data: Data("<rss><channel><item><title>Relative story</title><link>/story</link></item></channel></rss>".utf8), finalURL: URL(string: "https://final.example/rss")!)
         }
         let result = try await FeedDiscovery(fetcher: fetcher).discover(URL(string: "https://start.example")!)
         XCTAssertEqual(result.feedURL.absoluteString, "https://final.example/rss")

@@ -7,6 +7,25 @@ final class FeedParserTests: XCTestCase {
     private func parse(_ xml: String, limits: FeedFetchLimits = .init()) throws -> NewsFeed {
         try NewsFeedParser(limits: limits).parse(data: Data(xml.utf8), sourceID: "source", fetchedAt: fetched)
     }
+    func testUnreadableHeadlinesNeverReachMergedSnapshotOrBriefingButLinksRemain() throws {
+        let xml = """
+        <rss><channel>
+        <item><guid>numbers</guid><title>1234 !!!</title></item>
+        <item><guid>nonlatin</guid><title>Новости дня сегодня - NASA</title></item>
+        <item><guid>valid</guid><title>Webb spots a burst - Новости</title></item>
+        </channel></rss>
+        """
+        let feed = try parse(xml)
+        XCTAssertEqual(feed.stories.map(\.title), ["Webb spots a burst - Новости"])
+        let link = NewsStory(id: "pasted", sourceID: NewsSource.linksSourceID, title: "1234 !!!", fetched: fetched)
+        let snapshot = StoryRules.merge(existing: NewsSnapshot(stories: [link]), incoming: feed.stories,
+                                        now: fetched, limits: .standard)
+        let expectedIDs = Set([link.id] + feed.stories.map(\.id))
+        XCTAssertEqual(Set(snapshot.stories.map(\.id)), expectedIDs)
+        let briefing = StoryRules.newStories(snapshot.stories, states: snapshot.states, lastBriefing: nil, now: fetched)
+        XCTAssertEqual(Set(briefing.map(\.id)), expectedIDs)
+    }
+
     func testArticleSelectionScalesAcrossManyParagraphsAndCandidates() {
         // This is the HTML body of a large CDATA feed item. Time only container
         // selection so the bound measures scoring rather than unrelated cleanup.
@@ -50,7 +69,7 @@ final class FeedParserTests: XCTestCase {
         let first = "First paragraph. " + Array(repeating: "The research team reported several useful findings today.", count: 10).joined(separator: " ")
         let second = "Second paragraph. " + Array(repeating: "The observations will inform further studies in this field.", count: 10).joined(separator: " ")
         let html = "<nav><p>Navigation promotion. Read all our other stories and subscribe today.</p></nav><article><p>\(first)</p><p>\(second)</p><p class='newsletter'>Sign up for our newsletter to get the latest updates every morning.</p><footer><p>Footer promotion. Subscribe to receive our special offers every week.</p></footer></article>"
-        let xml = "<feed><subtitle><![CDATA[<p>First line.</p><p>Second line. https://example.com</p>]]></subtitle><entry><content><![CDATA[\(html)]]></content></entry></feed>"
+        let xml = "<feed><subtitle><![CDATA[<p>First line.</p><p>Second line. https://example.com</p>]]></subtitle><entry><title>Article text</title><content><![CDATA[\(html)]]></content></entry></feed>"
         let feed = try parse(xml)
         XCTAssertEqual(feed.summary, "First line. Second line. https://example.com")
         let full = try XCTUnwrap(feed.stories.first?.fullText)
@@ -59,7 +78,7 @@ final class FeedParserTests: XCTestCase {
     func testShortParagraphFallbackAlsoExcludesNonArticleText() throws {
         let paragraphs = (0..<26).map { "Short sentence number \($0) is here." }
         let html = "<nav>Navigation promotion.</nav>" + paragraphs.map { "<p>\($0)</p>" }.joined() + "<footer>Footer promotion.</footer><p>Subscribe to our newsletter today.</p>"
-        let xml = "<feed><entry><content><![CDATA[\(html)]]></content></entry></feed>"
+        let xml = "<feed><entry><title>Article text</title><content><![CDATA[\(html)]]></content></entry></feed>"
         XCTAssertEqual(try parse(xml).stories.first?.fullText, paragraphs.joined(separator: "\n\n"))
     }
     func testRSSPreservesCDATAContentDateArtworkAndScopedIdentity() throws {
@@ -103,7 +122,7 @@ final class FeedParserTests: XCTestCase {
     func testFullTextFloorAndExcerptCap() throws {
         for (count, full) in [(119, false), (120, true)] {
             let body = Array(repeating: "word", count: count).joined(separator: " ")
-            let feed = try parse("<feed><entry><content>\(body)</content></entry></feed>")
+            let feed = try parse("<feed><entry><title>Article text</title><content>\(body)</content></entry></feed>")
             XCTAssertEqual(feed.stories.first?.fullText != nil, full)
             XCTAssertEqual(feed.stories.first?.excerpt.split(separator: " ").count, 60)
         }
@@ -132,7 +151,7 @@ final class FeedParserTests: XCTestCase {
     }
     func testUnsafeURLsAndTrackingPixelsAreDropped() throws {
         let feed = try parse("""
-        <rss><channel><link>file:///secret</link><item><link>https://user:pass@example.com/a</link>
+        <rss><channel><link>file:///secret</link><item><title>Unsafe artwork</title><link>https://user:pass@example.com/a</link>
         <description><![CDATA[<img src="https://x.example/t.gif" width="1"><img src="http://x.example/a.jpg"><img src="https://x.example/p.jpg">]]></description>
         </item></channel></rss>
         """)
