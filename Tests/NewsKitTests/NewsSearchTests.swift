@@ -85,7 +85,9 @@ final class NewsSearchTests: XCTestCase {
 
     func testPunctuatedTextStillMatchesExactStoryAndEpisodeTitles() {
         for title in ["Election: results", "Who's ahead? A/B tests", "At home @ noon", "Election:results",
-                      "@newsdesk", "Why https://example.com changed"] {
+                      "@newsdesk", "Why https://example.com changed", "U.S./Canada trade talks",
+                      "U.K./E.U. tariff vote", "/sports season preview", "news@example.com answers readers",
+                      "example.com/news changes hands", "U.S./Canada"] {
             let story = NewsStory(id: "punctuated", sourceID: NewsSource.linksSourceID, title: title, fetched: now)
             let doc = NewsSearch.EpisodeDoc(id: episodeID, title: title)
             let result = NewsSearch.query(title, scope: .all, snapshot: NewsSnapshot(stories: [story]), episodes: [doc])

@@ -11,21 +11,33 @@ public enum NewsQuery: Equatable, Sendable {
     public static func classify(_ text: String) -> NewsQuery {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .empty }
-        let explicit = addressShaped(text)
+        let hasScheme = text.range(of: #"^(?:[a-z][a-z0-9+.\-]*://|(?:https?|file|javascript|data|ftp|mailto|tel|wss?|vbscript):\S)"#,
+                                   options: [.regularExpression, .caseInsensitive]) != nil
+        // For prose, a scheme at the start is the only explicit URL signal.
+        // Domain, path and credential syntax below applies to a single token.
         guard !text.contains(where: \.isWhitespace) else {
-            return explicit ? .invalid : .words(text)
+            return hasScheme ? .invalid : .words(text)
         }
-        if explicit {
+        if hasScheme {
             guard let url = webURL(text) else { return .invalid }
-            if text.contains("://") || (!url.path.isEmpty && url.path != "/") || url.query != nil {
-                return .page(url)
-            }
+            return .page(url)
         }
-        if text.contains(".") {
-            guard let url = webURL(text), let host = url.host else { return .words(text) }
+        if text.hasPrefix("/") { return .invalid }
+        let authority = text.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        if let at = authority.firstIndex(of: "@"), at != authority.startIndex,
+           authority.index(after: at) < authority.endIndex { return .invalid }
+        if authority.contains(".") {
+            guard let url = webURL(text), let host = url.host else {
+                return authority.endIndex < text.endIndex ? .invalid : .words(text)
+            }
             let labels = host.split(separator: ".")
-            guard labels.count >= 2, let tld = labels.last, tld.count >= 2,
-                  tld.allSatisfy(\.isLetter) else { return .words(text) }
+            guard labels.count >= 2, let suffix = labels.last else { return .words(text) }
+            let isDomain = suffix.count >= 2 && suffix.allSatisfy(\.isLetter)
+            if (!url.path.isEmpty && url.path != "/") || url.query != nil {
+                let isIPv4 = labels.count == 4 && labels.allSatisfy { UInt8($0) != nil }
+                return isDomain || isIPv4 ? .page(url) : .words(text)
+            }
+            guard isDomain else { return .words(text) }
             let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
             return .site(URL(string: "https://" + bare)!)
         }
@@ -35,19 +47,6 @@ public enum NewsQuery: Equatable, Sendable {
             return .site(URL(string: "https://\(name).com")!)
         }
         return .words(text)
-    }
-
-    /// Punctuation alone is ordinary search text. Recognize explicit addresses and
-    /// known scheme payloads before rejecting unsafe or malformed URL-shaped input.
-    private static func addressShaped(_ text: String) -> Bool {
-        if text.hasPrefix("/") { return true }
-        if text.range(of: #"^(?:[a-z][a-z0-9+.\-]*://|(?:https?|file|javascript|data|ftp|mailto|tel|wss?|vbscript):\S)"#,
-                      options: [.regularExpression, .caseInsensitive]) != nil { return true }
-        let first = text.split(whereSeparator: \.isWhitespace).first ?? ""
-        let host = first.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
-        if let at = host.firstIndex(of: "@"), at != host.startIndex,
-           host.index(after: at) < host.endIndex { return true }
-        return host.count < first.count && host.contains(".")
     }
 
     private static func webURL(_ text: String) -> URL? {

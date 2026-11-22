@@ -11,6 +11,7 @@ final class LinkIntakeTests: XCTestCase {
         XCTAssertEqual(NewsQuery.classify("2026"), .words("2026"))
         XCTAssertEqual(NewsQuery.classify("v1.2"), .words("v1.2"))
         XCTAssertEqual(NewsQuery.classify("example.com/a"), .page(URL(string: "https://example.com/a")!))
+        XCTAssertEqual(NewsQuery.classify("192.0.2.1/a"), .page(URL(string: "https://192.0.2.1/a")!))
         XCTAssertEqual(NewsQuery.classify("https://example.com"), .page(URL(string: "https://example.com")!))
         XCTAssertEqual(NewsQuery.classify("http://example.com/a"), .page(URL(string: "http://example.com/a")!))
     }
@@ -30,7 +31,8 @@ final class LinkIntakeTests: XCTestCase {
     func testInvalidAndCredentialBearingAddressesAreRejectedInsteadOfSiteLookups() {
         for input in ["file:///private/story", "javascript:alert(1)", "data:text/html,hello", "/story", "https:///story",
                       "https://user:pass@example.com/a", "https://@example.com/a", "https://%FF@example.com/a",
-                      "user:pass@example.com/a", "ftp://example.com/a", "https://example.com/a b"] {
+                      "user:pass@example.com/a", "ftp://example.com/a", "https://example.com/a b",
+                      "file:///private/some file", "javascript:alert('two words')"] {
             XCTAssertEqual(NewsQuery.classify(input), .invalid, input)
             XCTAssertEqual(LinkIntakeDecision.decide(input), .reject, input)
         }
