@@ -43,6 +43,15 @@ final class NewsStore {
     private let now: @Sendable () -> Date
     private let starterIDs: Set<String>
     private let slots = RefreshSlots()
+    // Request order is local to this store's lifetime. A clock can repeat or move backwards.
+    @ObservationIgnored private var sequence: UInt64 = 0
+    @ObservationIgnored private var lastAppliedRequest: [String: UInt64] = [:]
+    @ObservationIgnored private var lastRemoval: [URL: UInt64] = [:]
+
+    private func nextSequence() -> UInt64 {
+        sequence += 1
+        return sequence
+    }
 
     init(storage: NewsStorage = .init(), fetcher: any NewsFetching = NewsHTTPClient(),
          discovery: (any NewsFeedDiscovering)? = nil, now: @escaping @Sendable () -> Date = { Date() }) throws {
@@ -85,6 +94,7 @@ final class NewsStore {
         guard !Task.isCancelled, let source = snapshot.sources.first(where: { $0.id == sourceID }),
               !source.isLinks, refreshingSourceIDs.insert(sourceID).inserted else { return }
         defer { refreshingSourceIDs.remove(sourceID) }
+        let order = nextSequence()
         guard await slots.acquire() else { return }
         defer { slots.release() }
         guard !Task.isCancelled, snapshot.sources.contains(where: { $0.id == sourceID }) else { return }
@@ -93,12 +103,13 @@ final class NewsStore {
             let (response, feed) = try await Self.read(source, with: fetcher, at: fetched)
             try Task.checkCancellation()
             // Start from the current snapshot: edits and other sources can settle during the fetch.
-            guard let index = snapshot.sources.firstIndex(where: { $0.id == sourceID }) else { return }
+            guard order > lastAppliedRequest[sourceID, default: 0],
+                  let index = snapshot.sources.firstIndex(where: { $0.id == sourceID }) else { return }
             var next = StoryRules.merge(existing: snapshot, incoming: feed?.stories ?? [], now: fetched, limits: .standard)
             Self.apply(response, feed: feed, fetched: fetched, to: &next.sources[index])
-            save(next)
+            if save(next) { lastAppliedRequest[sourceID] = order }
         } catch {
-            guard !Task.isCancelled, !(error is CancellationError),
+            guard !Task.isCancelled, !(error is CancellationError), order > lastAppliedRequest[sourceID, default: 0],
                   let index = snapshot.sources.firstIndex(where: { $0.id == sourceID }) else { return }
             var next = snapshot
             if next.sources[index].failures < Int.max { next.sources[index].failures += 1 }
@@ -108,7 +119,7 @@ final class NewsStore {
             case FeedDiscoveryError.responseTooLarge: next.sources[index].lastError = "The feed exceeds the size limit."
             default: next.sources[index].lastError = "Couldn’t fetch this feed."
             }
-            save(next)
+            if save(next) { lastAppliedRequest[sourceID] = order }
         }
     }
 
@@ -133,9 +144,14 @@ final class NewsStore {
         source.lastFetched = fetched
         source.lastError = nil
         source.failures = 0
-        // A 304 can omit validators. A replacement response without them invalidates old values.
-        source.etag = response.header("ETag") ?? (response.statusCode == 304 ? source.etag : nil)
-        source.lastModified = response.header("Last-Modified") ?? (response.statusCode == 304 ? source.lastModified : nil)
+        // Conditional requests go to the stored feed URL. A redirect target's validators belong to that target.
+        if response.finalURL == source.feed {
+            source.etag = response.header("ETag") ?? (response.statusCode == 304 ? source.etag : nil)
+            source.lastModified = response.header("Last-Modified") ?? (response.statusCode == 304 ? source.lastModified : nil)
+        } else {
+            source.etag = nil
+            source.lastModified = nil
+        }
         if let logo = feed?.logoURL {
             source.logoURL = logo
             source.logoFromFeed = true
@@ -153,27 +169,39 @@ final class NewsStore {
     @discardableResult
     func addSite(_ url: URL) async throws -> NewsSource {
         guard FeedDiscoveryPolicy.upgraded(url) != nil else { throw FeedDiscoveryError.invalidURL }
+        let order = nextSequence()
         guard await slots.acquire() else { throw CancellationError() }
         defer { slots.release() }
         try Task.checkCancellation()
+        guard order > lastRemoval[url, default: 0] else { throw CancellationError() }
         let provisionalID = snapshot.sources.first(where: { $0.feed == url })?.id ?? UUID().uuidString
         let date = now()
         var (feed, response) = try await discovery.discover(url, sourceID: provisionalID, fetchedAt: date)
         try Task.checkCancellation()
+        // An alternate page can identify its feed only after discovery. Check both addresses.
+        guard order > lastRemoval[url, default: 0], order > lastRemoval[response.finalURL, default: 0] else {
+            throw CancellationError()
+        }
         var next = snapshot
         let index: Int
         if let existing = next.sources.firstIndex(where: { $0.feed == response.finalURL }) ??
             next.sources.firstIndex(where: { $0.id == provisionalID }) {
             index = existing
             let id = next.sources[index].id
-            if id != provisionalID {
-                let parser = NewsFeedParser(limits: NewsHTTPClient.limits, feedURL: response.finalURL)
-                feed = try parser.parse(data: response.data, sourceID: id, fetchedAt: date)
-            }
-            if !followedSources.contains(where: { $0.id == id }) {
+            let promote = !followedSources.contains(where: { $0.id == id })
+            if promote {
                 next.sources[index].addedByUser = true
                 next.sources[index].topicID = nil
                 for i in next.topics.indices { next.topics[i].sourceIDs.removeAll { $0 == id } }
+            }
+            if order < lastAppliedRequest[id, default: 0] {
+                // The explicit follow still applies, but the newer result owns stories and HTTP metadata.
+                if promote { try persist(next) }
+                return next.sources[index]
+            }
+            if id != provisionalID {
+                let parser = NewsFeedParser(limits: NewsHTTPClient.limits, feedURL: response.finalURL)
+                feed = try parser.parse(data: response.data, sourceID: id, fetchedAt: date)
             }
         } else {
             index = next.sources.count
@@ -185,6 +213,7 @@ final class NewsStore {
         Self.apply(response, feed: feed, fetched: date, to: &next.sources[index])
         next = StoryRules.merge(existing: next, incoming: feed.stories, now: date, limits: .standard)
         try persist(next)
+        lastAppliedRequest[next.sources[index].id] = order
         return next.sources[index]
     }
 
@@ -196,7 +225,10 @@ final class NewsStore {
         for i in next.topics.indices { next.topics[i].sourceIDs.removeAll { $0 == id } }
         next.stories.removeAll { $0.sourceID == id }
         for i in next.stories.indices { next.stories[i].also.removeAll { $0 == id } }
-        save(next)
+        if save(next) {
+            lastRemoval[source.feed] = nextSequence()
+            lastAppliedRequest.removeValue(forKey: id)
+        }
     }
 
     func updateStoryState(id: String, _ update: (inout NewsStoryState) -> Void) {
@@ -220,7 +252,8 @@ final class NewsStore {
         }
     }
 
-    private func save(_ next: NewsSnapshot) { try? persist(next) }
+    @discardableResult
+    private func save(_ next: NewsSnapshot) -> Bool { (try? persist(next)) != nil }
 
     private static func install(_ pack: StarterPack, in snapshot: inout NewsSnapshot) {
         let retired = Set(pack.retired ?? [])

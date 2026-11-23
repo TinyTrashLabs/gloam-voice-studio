@@ -44,7 +44,7 @@ private final class NewsRedirects: NSObject, URLSessionTaskDelegate {
                     newRequest request: URLRequest) async -> URLRequest? {
         guard let url = request.url, FeedDiscoveryPolicy.upgraded(url) != nil else { return nil }
         var next = request
-        if response.url?.scheme != url.scheme || response.url?.host != url.host || response.url?.port != url.port {
+        if response.url != url {
             next.setValue(nil, forHTTPHeaderField: "If-None-Match")
             next.setValue(nil, forHTTPHeaderField: "If-Modified-Since")
         }

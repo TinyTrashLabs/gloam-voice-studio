@@ -133,6 +133,91 @@ final class NewsStoreTests: XCTestCase {
         XCTAssertTrue(store.snapshot.stories.isEmpty)
     }
 
+    func testRemovalWhileDiscoveryIsHeldWinsForDirectAndAlternateAddresses() async throws {
+        for indirect in [false, true] {
+            let disk = try storage()
+            let feeds = ScriptedFeeds(held: true)
+            let store = try NewsStore(storage: disk, fetcher: feeds)
+            let starter = try XCTUnwrap(store.snapshot.sources.first)
+            let input = indirect ? site("alternate").site : starter.feed
+            await feeds.setFinalURL(starter.feed)
+            let addition = Task { try await store.addSite(input) }
+            defer { addition.cancel() }
+            try await waitUntil { await feeds.requests.count == 1 }
+            store.removeSource(starter.id)
+            let removed = try disk.loadSnapshot()
+            await feeds.releaseAll()
+            do {
+                _ = try await addition.value
+                XCTFail("Discovery revived a removed source")
+            } catch is CancellationError {}
+            XCTAssertTrue(store.snapshot == removed, "Discovery changed the snapshot after removal")
+            XCTAssertTrue(try disk.loadSnapshot() == removed, "Discovery persisted a removed source")
+        }
+    }
+
+    func testOlderDiscoveryCannotOverwriteNewerRefreshAndViceVersa() async throws {
+        for discoveryFirst in [true, false] {
+            let source = site("one")
+            let disk = try storage([source])
+            let feeds = ScriptedFeeds(held: true)
+            let store = try NewsStore(storage: disk, fetcher: feeds)
+            let first = Task {
+                if discoveryFirst { _ = try await store.addSite(source.feed) }
+                else { await store.refresh(sourceID: source.id) }
+            }
+            defer { first.cancel() }
+            try await waitUntil { await feeds.requests.count == 1 }
+            await feeds.setRevision("newer")
+            let second = Task {
+                if discoveryFirst { await store.refresh(sourceID: source.id) }
+                else { _ = try await store.addSite(source.feed) }
+            }
+            defer { second.cancel() }
+            try await waitUntil { await feeds.requests.count == 2 }
+            await feeds.releaseRequest(2)
+            try await second.value
+            let newer = try disk.loadSnapshot()
+            XCTAssertEqual(newer.sources.first?.etag, "newer")
+            XCTAssertEqual(newer.stories.first?.title, "Forest research discoveries newer")
+            await feeds.releaseAll()
+            try await first.value
+            XCTAssertEqual(store.snapshot.sources.first, newer.sources.first)
+            XCTAssertEqual(store.snapshot.stories, newer.stories)
+            XCTAssertTrue(try disk.loadSnapshot() == newer, "The older result replaced the newer snapshot")
+        }
+    }
+
+    func testRedirectedValidatorsAreConfinedToTheirResource() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RedirectURLProtocol.self]
+        for origin in ["original.test", "target.test"] {
+            RedirectURLProtocol.reset()
+            let feed = URL(string: "https://\(origin)/feed")!
+            let originalDate = "Sat, 21 Nov 2026 11:00:00 GMT"
+            let source = NewsSource(id: "publisher", title: "Publisher", site: feed, feed: feed, addedByUser: true,
+                                    etag: "original-tag", lastModified: originalDate)
+            let disk = try storage([source])
+            let client = NewsHTTPClient(configuration: config)
+            let store = try NewsStore(storage: disk, fetcher: client)
+            await store.refresh(sourceID: source.id)
+            let relaunch = try NewsStore(storage: disk, fetcher: client)
+            await relaunch.refresh(sourceID: source.id)
+            let requests = RedirectURLProtocol.requests
+            let target = URL(string: "https://target.test/rss")!
+            XCTAssertEqual(requests.compactMap(\.url), [feed, target, feed, target])
+            XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "If-None-Match"), "original-tag")
+            XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "If-Modified-Since"), originalDate)
+            for request in requests.dropFirst() {
+                XCTAssertNil(request.value(forHTTPHeaderField: "If-None-Match"), "ETag at \(request.url!)")
+                XCTAssertNil(request.value(forHTTPHeaderField: "If-Modified-Since"), "Last-Modified at \(request.url!)")
+            }
+            XCTAssertEqual(relaunch.snapshot.sources.first?.id, source.id)
+            XCTAssertNil(relaunch.snapshot.sources.first?.lastError)
+            XCTAssertEqual(relaunch.snapshot.stories.count, 1)
+        }
+    }
+
     func testAddingExistingUnfollowedStarterImmediatelyIngestsUnderItsOwnID() async throws {
         let feeds = ScriptedFeeds()
         let disk = try storage()
@@ -211,6 +296,36 @@ private final class FeedURLProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+/// Drives the URLSession redirect callback and records each actual request on both origins.
+private final class RedirectURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var recorded: [URLRequest] = []
+    static var requests: [URLRequest] { lock.withLock { recorded } }
+    static func reset() { lock.withLock { recorded.removeAll() } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.lock.withLock { Self.recorded.append(request) }
+        let url = request.url!
+        if url.path == "/feed" {
+            let target = URL(string: "https://target.test/rss")!
+            let redirect = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Location": target.absoluteString])!
+            var next = request
+            next.url = target
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: redirect)
+        } else {
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                           headerFields: ["ETag": "target-tag", "Last-Modified": "Sun, 22 Nov 2026 13:00:00 GMT"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("<rss><channel><item><title>Local research story</title></item></channel></rss>".utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() {}
+}
+
 private actor ScriptedFeeds: NewsFetching {
     private(set) var requests: [NewsFetchRequest] = []
     private(set) var peak = 0
@@ -218,9 +333,15 @@ private actor ScriptedFeeds: NewsFetching {
     private var held: Bool
     private var released: Set<String> = []
     private var status = 200
+    private var revision = "v1"
+    private var finalURL: URL?
+    private var releasedRequests: Set<Int> = []
 
     init(held: Bool = false) { self.held = held }
 
+    func setRevision(_ revision: String) { self.revision = revision }
+    func setFinalURL(_ finalURL: URL) { self.finalURL = finalURL }
+    func releaseRequest(_ number: Int) { releasedRequests.insert(number) }
     func setStatus(_ status: Int) { self.status = status }
     func release(_ id: String) { released.insert(id) }
     func releaseAll() { held = false }
@@ -232,11 +353,14 @@ private actor ScriptedFeeds: NewsFetching {
         peak = max(peak, active)
         defer { active -= 1 }
         let id = request.url.lastPathComponent
-        while held && !released.contains(id) { try await Task.sleep(for: .milliseconds(5)) }
+        let number = requests.count
+        let revision = revision
+        let finalURL = finalURL ?? request.url
+        while held && !released.contains(id) && !releasedRequests.contains(number) { try await Task.sleep(for: .milliseconds(5)) }
         if id == "bad" { throw URLError(.notConnectedToInternet) }
         if status == 304 { return .init(data: Data(), finalURL: request.url, statusCode: 304, headers: ["etag": "v2"]) }
-        let rss = "<rss><channel><title>Daily</title><item><guid>article</guid><title>Forest research discoveries</title></item></channel></rss>"
-        return .init(data: Data(rss.utf8), finalURL: request.url,
-                     headers: ["eTaG": "v1", "Last-Modified": "Sun, 22 Nov 2026 13:00:00 GMT"])
+        let rss = "<rss><channel><title>Daily</title><item><guid>article</guid><title>Forest research discoveries \(revision)</title></item></channel></rss>"
+        return .init(data: Data(rss.utf8), finalURL: finalURL,
+                     headers: ["eTaG": revision, "Last-Modified": "Sun, 22 Nov 2026 13:00:00 GMT"])
     }
 }
