@@ -188,6 +188,51 @@ final class NewsStoreTests: XCTestCase {
         }
     }
 
+    func testDiscoveryContentAndLaterRefreshFailurePersistInEitherCompletionOrder() async throws {
+        for refreshFinishesFirst in [false, true] {
+            let disk = try storage()
+            var seed = try NewsStore(storage: disk).snapshot
+            seed.sources[0].failures = 2
+            seed.sources[0].lastError = "Earlier refresh failed."
+            try disk.saveSnapshot(seed)
+            let feeds = ScriptedFeeds(held: true)
+            let date = now
+            let store = try NewsStore(storage: disk, fetcher: feeds, now: { date })
+            let starter = try XCTUnwrap(store.snapshot.sources.first)
+            let addition = Task { try await store.addSite(starter.feed) }
+            defer { addition.cancel() }
+            try await waitUntil { await feeds.requests.count == 1 }
+            await feeds.setStatus(503)
+            let refresh = Task { await store.refresh(sourceID: starter.id) }
+            defer { refresh.cancel() }
+            try await waitUntil { await feeds.requests.count == 2 }
+
+            if refreshFinishesFirst {
+                await feeds.releaseRequest(2)
+                await refresh.value
+            } else {
+                await feeds.releaseRequest(1)
+                _ = try await addition.value
+            }
+            await feeds.releaseAll()
+            let added = try await addition.value
+            await refresh.value
+
+            let saved = try disk.loadSnapshot()
+            XCTAssertEqual(saved, store.snapshot)
+            let source = try XCTUnwrap(saved.sources.first { $0.id == starter.id })
+            XCTAssertEqual(added.id, source.id)
+            XCTAssertTrue(source.addedByUser)
+            XCTAssertNil(source.topicID)
+            XCTAssertEqual(source.failures, 1)
+            XCTAssertEqual(source.lastError, "The site returned HTTP 503.")
+            XCTAssertEqual(source.lastFetched, date)
+            XCTAssertEqual(source.etag, "v1")
+            XCTAssertEqual(saved.stories.map(\.sourceID), [starter.id])
+            XCTAssertEqual(saved.stories.first?.title, "Forest research discoveries v1")
+        }
+    }
+
     func testRedirectedValidatorsAreConfinedToTheirResource() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RedirectURLProtocol.self]
@@ -354,13 +399,14 @@ private actor ScriptedFeeds: NewsFetching {
         defer { active -= 1 }
         let id = request.url.lastPathComponent
         let number = requests.count
+        let status = status
         let revision = revision
         let finalURL = finalURL ?? request.url
         while held && !released.contains(id) && !releasedRequests.contains(number) { try await Task.sleep(for: .milliseconds(5)) }
         if id == "bad" { throw URLError(.notConnectedToInternet) }
         if status == 304 { return .init(data: Data(), finalURL: request.url, statusCode: 304, headers: ["etag": "v2"]) }
         let rss = "<rss><channel><title>Daily</title><item><guid>article</guid><title>Forest research discoveries \(revision)</title></item></channel></rss>"
-        return .init(data: Data(rss.utf8), finalURL: finalURL,
+        return .init(data: Data(rss.utf8), finalURL: finalURL, statusCode: status,
                      headers: ["eTaG": revision, "Last-Modified": "Sun, 22 Nov 2026 13:00:00 GMT"])
     }
 }
