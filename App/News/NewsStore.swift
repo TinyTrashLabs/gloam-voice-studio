@@ -71,7 +71,7 @@ final class NewsStore {
         snapshot = saved
     }
 
-    private var followedSources: [NewsSource] {
+    var followedSources: [NewsSource] {
         let followed = Set(snapshot.topics.filter(\.followed).flatMap(\.sourceIDs))
         return snapshot.sources.filter { !$0.isLinks && ($0.addedByUser || followed.contains($0.id)) }
     }
@@ -116,6 +116,8 @@ final class NewsStore {
             if next.sources[index].failures < Int.max { next.sources[index].failures += 1 }
             switch error {
             case FeedDiscoveryError.httpStatus(let code): next.sources[index].lastError = "The site returned HTTP \(code)."
+            case let error as URLError where error.code == .notConnectedToInternet:
+                next.sources[index].lastError = Self.offlineMessage
             case is FeedParseError: next.sources[index].lastError = "The site returned an unreadable feed."
             case FeedDiscoveryError.responseTooLarge: next.sources[index].lastError = "The feed exceeds the size limit."
             default: next.sources[index].lastError = "Couldn’t fetch this feed."
@@ -170,11 +172,27 @@ final class NewsStore {
         return source
     }
 
-    func follow(topicID: String) {
-        guard let index = snapshot.topics.firstIndex(where: { $0.id == topicID }), !snapshot.topics[index].followed else { return }
+    static let offlineMessage = "You’re offline. Showing saved stories."
+
+    func follow(topicID: String) { setFollowed(true, topicID: topicID) }
+
+    func setFollowed(_ followed: Bool, topicID: String) {
+        guard let index = snapshot.topics.firstIndex(where: { $0.id == topicID }), snapshot.topics[index].followed != followed else { return }
         var next = snapshot
-        next.topics[index].followed = true
+        next.topics[index].followed = followed
         save(next)
+    }
+
+    /// A pasted address is a bookmark until the listener requests article text.
+    /// Keep the original fetch date and any richer content on repeated pastes.
+    func saveLink(_ url: URL, id: String) -> Bool {
+        var next = snapshot
+        if !next.stories.contains(where: { $0.id == id }) {
+            next.stories.append(.init(id: id, sourceID: NewsSource.linksSourceID,
+                                      title: url.absoluteString, link: url, fetched: now(), siteName: url.host))
+        }
+        next.states[id]?.deleted = false
+        return save(next)
     }
 
     @discardableResult

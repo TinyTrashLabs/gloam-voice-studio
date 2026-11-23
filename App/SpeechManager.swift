@@ -32,10 +32,10 @@ final class SpeechManager {
                                            forKey: "speechLanguageHint") }
     }
 
-    init(uiTest: Bool) {
+    init(modelRoot: URL, uiTest: Bool) {
         let defaults = UserDefaults.standard
         whisperModels = WhisperModelManager(
-            root: StoragePaths.models.appendingPathComponent("whisper"),
+            root: modelRoot.appendingPathComponent("whisper"),
             uiTest: uiTest)
         engineChoice = EngineChoice(
             rawValue: defaults.string(forKey: "speechEngine") ?? "") ?? .apple

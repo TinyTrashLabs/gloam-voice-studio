@@ -73,6 +73,19 @@ struct DirectionPreset: Identifiable, Codable, Equatable {
 
 @MainActor @Observable
 final class AppModel {
+    private(set) var news: NewsCoordinator?
+    private(set) var newsLoadError: String?
+
+    func openNews() {
+        guard news == nil else { return }
+        do {
+            news = try NewsLaunchOptions.current.makeCoordinator()
+            newsLoadError = nil
+        } catch {
+            newsLoadError = "Couldn’t open your News library. " + error.localizedDescription
+        }
+    }
+
     let voices: VoiceLibrary
     let history: HistoryStore
     let engine: GloamEngine
@@ -767,7 +780,7 @@ final class AppModel {
     private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     init() {
-        let defaults = UserDefaults.standard
+        let defaults = NewsLaunchOptions.defaults
         let uiTest = UITestMode.isActive
         let voicesDir = uiTest ? UITestMode.tempRoot.appendingPathComponent("Voices")
                                : StoragePaths.voices
@@ -788,8 +801,9 @@ final class AppModel {
             }
         }
         history = HistoryStore(directory: historyDir)
-        downloads = ModelDownloadManager(root: StoragePaths.models, uiTest: uiTest)
-        speech = SpeechManager(uiTest: uiTest)
+        let modelRoot = uiTest ? UITestMode.tempRoot.appending(path: "Models") : StoragePaths.models
+        downloads = ModelDownloadManager(root: modelRoot, uiTest: uiTest)
+        speech = SpeechManager(modelRoot: modelRoot, uiTest: uiTest)
         deviceCapabilities = EngineCapabilities.current()
         // qwen3-design is Creation-only now (it lives in the Voice Foundry, not the
         // Studio picker) — redirect a persisted design backend to a real clone model.
@@ -868,7 +882,6 @@ final class AppModel {
             // it (2026-09-08). 1 GB measured clean — footprint ~4 GB, zero swap,
             // no slowdown. (A Settings-configurable cap is planned.)
             MLXModelProvider.configureMemory(cacheLimitBytes: 1 << 30)
-            let modelRoot = StoragePaths.models
             // Backends with a Precision picker (Qwen, Breeze) live in
             // quant-suffixed folders (e.g. qwen3-0.6b@8bit), others under rawValue.
             let ttsResolver: @Sendable (BackendID) -> String? = { backend in
