@@ -1,0 +1,289 @@
+import Foundation
+import NewsKit
+import Observation
+
+protocol NewsFeedDiscovering: Sendable {
+    func discover(_ url: URL, sourceID: String, fetchedAt: Date) async throws -> (NewsFeed, NewsFetchResponse)
+}
+
+/// Keep the winning response for its validators and for a reparse if discovery finds an existing source ID.
+private struct SiteDiscovery: NewsFeedDiscovering {
+    let fetcher: any NewsFetching
+
+    private actor Capture: NewsFetching {
+        let upstream: any NewsFetching
+        var lastResponse: NewsFetchResponse?
+
+        init(_ upstream: any NewsFetching) { self.upstream = upstream }
+        func fetch(_ request: NewsFetchRequest) async throws -> NewsFetchResponse {
+            let response = try await upstream.fetch(request)
+            lastResponse = response
+            return response
+        }
+    }
+
+    func discover(_ url: URL, sourceID: String, fetchedAt: Date) async throws -> (NewsFeed, NewsFetchResponse) {
+        let capture = Capture(fetcher)
+        let discovery = FeedDiscovery(fetcher: capture, limits: NewsHTTPClient.limits)
+        let result = try await discovery.discover(url, sourceID: sourceID, fetchedAt: fetchedAt)
+        guard let response = await capture.lastResponse else { throw FeedDiscoveryError.notFound }
+        return (result.feed, response)
+    }
+}
+
+@MainActor @Observable
+final class NewsStore {
+    private(set) var snapshot: NewsSnapshot
+    private(set) var refreshingSourceIDs: Set<String> = []
+    private(set) var storageError: String?
+
+    private let storage: NewsStorage
+    private let fetcher: any NewsFetching
+    private let discovery: any NewsFeedDiscovering
+    private let now: @Sendable () -> Date
+    private let starterIDs: Set<String>
+    private let slots = RefreshSlots()
+
+    init(storage: NewsStorage = .init(), fetcher: any NewsFetching = NewsHTTPClient(),
+         discovery: (any NewsFeedDiscovering)? = nil, now: @escaping @Sendable () -> Date = { Date() }) throws {
+        self.storage = storage
+        self.fetcher = fetcher
+        self.discovery = discovery ?? SiteDiscovery(fetcher: fetcher)
+        self.now = now
+        var saved = try storage.loadSnapshot()
+        let catalog = try StarterPackCatalog.load()
+        starterIDs = Set(catalog.topics.flatMap { $0.sources.map(\.id) })
+        if (saved.starterVersion ?? 0) < catalog.version {
+            Self.install(catalog, in: &saved)
+            try storage.saveSnapshot(saved)
+        }
+        snapshot = saved
+    }
+
+    private var followedSources: [NewsSource] {
+        let followed = Set(snapshot.topics.filter(\.followed).flatMap(\.sourceIDs))
+        return snapshot.sources.filter { !$0.isLinks && ($0.addedByUser || followed.contains($0.id)) }
+    }
+
+    func needsRefresh(at date: Date? = nil) -> Bool {
+        let date = date ?? now()
+        return followedSources.contains { source in
+            guard let fetched = source.lastFetched else { return true }
+            return date.timeIntervalSince(fetched) >= 15 * 60
+        }
+    }
+
+    func refreshAll() async {
+        await withTaskGroup(of: Void.self) { group in
+            for source in followedSources {
+                group.addTask { await self.refresh(sourceID: source.id) }
+            }
+        }
+    }
+
+    func refresh(sourceID: String) async {
+        guard !Task.isCancelled, let source = snapshot.sources.first(where: { $0.id == sourceID }),
+              !source.isLinks, refreshingSourceIDs.insert(sourceID).inserted else { return }
+        defer { refreshingSourceIDs.remove(sourceID) }
+        guard await slots.acquire() else { return }
+        defer { slots.release() }
+        guard !Task.isCancelled, snapshot.sources.contains(where: { $0.id == sourceID }) else { return }
+        let fetched = now()
+        do {
+            let (response, feed) = try await Self.read(source, with: fetcher, at: fetched)
+            try Task.checkCancellation()
+            // Start from the current snapshot: edits and other sources can settle during the fetch.
+            guard let index = snapshot.sources.firstIndex(where: { $0.id == sourceID }) else { return }
+            var next = StoryRules.merge(existing: snapshot, incoming: feed?.stories ?? [], now: fetched, limits: .standard)
+            Self.apply(response, feed: feed, fetched: fetched, to: &next.sources[index])
+            save(next)
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError),
+                  let index = snapshot.sources.firstIndex(where: { $0.id == sourceID }) else { return }
+            var next = snapshot
+            if next.sources[index].failures < Int.max { next.sources[index].failures += 1 }
+            switch error {
+            case FeedDiscoveryError.httpStatus(let code): next.sources[index].lastError = "The site returned HTTP \(code)."
+            case is FeedParseError: next.sources[index].lastError = "The site returned an unreadable feed."
+            case FeedDiscoveryError.responseTooLarge: next.sources[index].lastError = "The feed exceeds the size limit."
+            default: next.sources[index].lastError = "Couldn’t fetch this feed."
+            }
+            save(next)
+        }
+    }
+
+    private nonisolated static func read(_ source: NewsSource, with fetcher: any NewsFetching, at date: Date)
+        async throws -> (NewsFetchResponse, NewsFeed?) {
+        let limits = NewsHTTPClient.limits
+        var headers: [String: String] = [:]
+        headers["If-None-Match"] = source.etag
+        headers["If-Modified-Since"] = source.lastModified
+        let response = try await fetcher.fetch(.init(url: source.feed, limits: limits, headers: headers))
+        try Task.checkCancellation()
+        guard FeedDiscoveryPolicy.upgraded(response.finalURL) != nil else { throw FeedDiscoveryError.invalidURL }
+        guard response.data.count <= limits.maxResponseBytes else { throw FeedDiscoveryError.responseTooLarge }
+        if response.statusCode == 304 { return (response, nil) }
+        guard (200..<300).contains(response.statusCode) else { throw FeedDiscoveryError.httpStatus(response.statusCode) }
+        let parser = NewsFeedParser(limits: limits, feedURL: response.finalURL)
+        return (response, try parser.parse(data: response.data, sourceID: source.id, fetchedAt: date))
+    }
+
+    private static func apply(_ response: NewsFetchResponse, feed: NewsFeed?, fetched: Date,
+                              to source: inout NewsSource) {
+        source.lastFetched = fetched
+        source.lastError = nil
+        source.failures = 0
+        // A 304 can omit validators. A replacement response without them invalidates old values.
+        source.etag = response.header("ETag") ?? (response.statusCode == 304 ? source.etag : nil)
+        source.lastModified = response.header("Last-Modified") ?? (response.statusCode == 304 ? source.lastModified : nil)
+        if let logo = feed?.logoURL {
+            source.logoURL = logo
+            source.logoFromFeed = true
+        }
+        if let summary = feed?.summary { source.summary = summary }
+    }
+
+    func follow(topicID: String) {
+        guard let index = snapshot.topics.firstIndex(where: { $0.id == topicID }), !snapshot.topics[index].followed else { return }
+        var next = snapshot
+        next.topics[index].followed = true
+        save(next)
+    }
+
+    @discardableResult
+    func addSite(_ url: URL) async throws -> NewsSource {
+        guard FeedDiscoveryPolicy.upgraded(url) != nil else { throw FeedDiscoveryError.invalidURL }
+        guard await slots.acquire() else { throw CancellationError() }
+        defer { slots.release() }
+        try Task.checkCancellation()
+        let provisionalID = snapshot.sources.first(where: { $0.feed == url })?.id ?? UUID().uuidString
+        let date = now()
+        var (feed, response) = try await discovery.discover(url, sourceID: provisionalID, fetchedAt: date)
+        try Task.checkCancellation()
+        var next = snapshot
+        let index: Int
+        if let existing = next.sources.firstIndex(where: { $0.feed == response.finalURL }) ??
+            next.sources.firstIndex(where: { $0.id == provisionalID }) {
+            index = existing
+            let id = next.sources[index].id
+            if id != provisionalID {
+                let parser = NewsFeedParser(limits: NewsHTTPClient.limits, feedURL: response.finalURL)
+                feed = try parser.parse(data: response.data, sourceID: id, fetchedAt: date)
+            }
+            if !followedSources.contains(where: { $0.id == id }) {
+                next.sources[index].addedByUser = true
+                next.sources[index].topicID = nil
+                for i in next.topics.indices { next.topics[i].sourceIDs.removeAll { $0 == id } }
+            }
+        } else {
+            index = next.sources.count
+            let fullText = !feed.stories.isEmpty && feed.stories.filter { $0.fullText != nil }.count * 2 >= feed.stories.count
+            next.sources.append(.init(id: provisionalID, title: feed.title ?? response.finalURL.host ?? "Site",
+                                      site: feed.siteLink ?? url, feed: response.finalURL, fullText: fullText,
+                                      summaries: true, addedByUser: true))
+        }
+        Self.apply(response, feed: feed, fetched: date, to: &next.sources[index])
+        next = StoryRules.merge(existing: next, incoming: feed.stories, now: date, limits: .standard)
+        try persist(next)
+        return next.sources[index]
+    }
+
+    func removeSource(_ id: String) {
+        guard let source = snapshot.sources.first(where: { $0.id == id }) else { return }
+        var next = snapshot
+        if (starterIDs.contains(id) || !source.addedByUser) && !next.removedSourceIDs.contains(id) { next.removedSourceIDs.append(id) }
+        next.sources.removeAll { $0.id == id }
+        for i in next.topics.indices { next.topics[i].sourceIDs.removeAll { $0 == id } }
+        next.stories.removeAll { $0.sourceID == id }
+        for i in next.stories.indices { next.stories[i].also.removeAll { $0 == id } }
+        save(next)
+    }
+
+    func updateStoryState(id: String, _ update: (inout NewsStoryState) -> Void) {
+        guard snapshot.states[id] != nil || snapshot.stories.contains(where: { $0.id == id }) else { return }
+        var next = snapshot
+        var state = next.states[id] ?? NewsStoryState(id: id)
+        update(&state)
+        next.states[id] = state
+        if state.deleted { next.stories.removeAll { $0.id == id } }
+        save(next)
+    }
+
+    private func persist(_ next: NewsSnapshot) throws {
+        do {
+            try storage.saveSnapshot(next)
+            snapshot = next
+            storageError = nil
+        } catch {
+            storageError = "Couldn’t save News changes."
+            throw error
+        }
+    }
+
+    private func save(_ next: NewsSnapshot) { try? persist(next) }
+
+    private static func install(_ pack: StarterPack, in snapshot: inout NewsSnapshot) {
+        let retired = Set(pack.retired ?? [])
+        let removed = Set(snapshot.sources.filter { !$0.addedByUser && retired.contains($0.id) }.map(\.id))
+        snapshot.sources.removeAll { removed.contains($0.id) }
+        snapshot.stories.removeAll { removed.contains($0.sourceID) }
+        for i in snapshot.topics.indices { snapshot.topics[i].sourceIDs.removeAll(where: removed.contains) }
+        let blocked = Set(snapshot.removedSourceIDs).union(retired)
+        for topic in pack.topics {
+            if !snapshot.topics.contains(where: { $0.id == topic.id }) {
+                snapshot.topics.append(.init(id: topic.id, name: topic.name))
+            }
+            guard let index = snapshot.topics.firstIndex(where: { $0.id == topic.id }) else { continue }
+            for entry in topic.sources where !blocked.contains(entry.id) {
+                if let existing = snapshot.sources.firstIndex(where: { $0.id == entry.id }) {
+                    snapshot.sources[existing].fullText = entry.fullText
+                    snapshot.sources[existing].summaries = entry.summaries
+                    snapshot.sources[existing].terms = entry.terms
+                    if snapshot.sources[existing].topicID != topic.id { continue }
+                } else {
+                    snapshot.sources.append(.init(id: entry.id, title: entry.title, site: entry.site, feed: entry.feed,
+                                                  fullText: entry.fullText, summaries: entry.summaries, terms: entry.terms,
+                                                  topicID: topic.id, playerOnly: entry.playerOnly))
+                }
+                if !snapshot.topics[index].sourceIDs.contains(entry.id) { snapshot.topics[index].sourceIDs.append(entry.id) }
+            }
+        }
+        snapshot.starterVersion = pack.version
+    }
+}
+
+private extension NewsFetchResponse {
+    func header(_ name: String) -> String? {
+        headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+}
+
+/// Shared by manual retries and bulk refreshes. A cancelled waiter relinquishes its place immediately.
+@MainActor private final class RefreshSlots {
+    private var available = 4
+    private var waiting: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+
+    func acquire() async -> Bool {
+        guard !Task.isCancelled else { return false }
+        if available > 0 {
+            available -= 1
+            return true
+        }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                waiting.append((id, continuation))
+            }
+        } onCancel: {
+            Task { @MainActor in
+                guard let index = self.waiting.firstIndex(where: { $0.id == id }) else { return }
+                self.waiting.remove(at: index).continuation.resume(returning: false)
+            }
+        }
+    }
+
+    func release() {
+        if waiting.isEmpty { available += 1 }
+        else { waiting.removeFirst().continuation.resume(returning: true) }
+    }
+}
