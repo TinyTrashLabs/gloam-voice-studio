@@ -31,12 +31,36 @@ final class EngineCompatibilityTests: XCTestCase {
         XCTAssertEqual(EngineCompatibility.resolve(voices: [], support: support, installed: ["ordinary"],
                                                    preference: nil), .conflict([]))
     }
-    func testUnavailableVoiceDoesNotHideASeparateConflictAmongInstalledVoices() {
+    func testFirstUnavailableVoiceIsAlreadyAnInclusionMinimalConflict() {
         let resolution = EngineCompatibility.resolve(
-            voices: ["left", "missing", "either", "right"], support: ["left": ["x"], "right": ["y"], "either": ["x", "y"]],
+            voices: ["left", "missing", "either", "right", "also missing"],
+            support: ["left": ["x"], "right": ["y"], "either": ["x", "y"]],
             installed: ["x", "y"], preference: "x")
-        XCTAssertEqual(resolution, .conflict([.init(voiceID: "left", availableBackends: ["x"]),
-                                              .init(voiceID: "missing", availableBackends: []),
-                                              .init(voiceID: "right", availableBackends: ["y"])]))
+        XCTAssertEqual(resolution, .conflict([.init(voiceID: "missing", availableBackends: [])]))
+    }
+
+    func testFlexibleVoicesAreOmittedAndTheEarliestConflictingAssignmentsWin() {
+        let support: [String: Set<String>] = [
+            "left": ["x"], "right": ["y"], "either": ["x", "y"], "extra": ["x", "y", "z"],
+            "also left": ["x"]
+        ]
+        for (voices, expected) in [
+            (["either", "left", "right", "extra", "also left"], ["left", "right"]),
+            (["right", "also left", "extra", "left", "either"], ["right", "also left"])
+        ] {
+            let resolution = EngineCompatibility.resolve(voices: voices, support: support,
+                                                         installed: ["x", "y", "z"], preference: nil)
+            guard case let .conflict(details) = resolution else { return XCTFail("Expected a conflict") }
+            XCTAssertEqual(details.map(\.voiceID), expected)
+        }
+    }
+
+    func testThreePairwiseCompatibleVoicesCanAllBeNecessary() {
+        let support: [String: Set<String>] = ["a": ["x", "y"], "b": ["y", "z"], "c": ["x", "z"]]
+        let result = EngineCompatibility.resolve(voices: ["b", "c", "a"], support: support,
+                                                 installed: ["z", "x", "y"], preference: "x")
+        XCTAssertEqual(result, .conflict([.init(voiceID: "b", availableBackends: ["z", "y"]),
+                                          .init(voiceID: "c", availableBackends: ["z", "x"]),
+                                          .init(voiceID: "a", availableBackends: ["x", "y"])]))
     }
 }

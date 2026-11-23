@@ -319,6 +319,31 @@ final class BriefingPlannerTests: XCTestCase {
         }
     }
 
+    func testOversizedHeadlineCannotHideALaterStoryOrItsSummary() {
+        let oversizedTitle = Array(repeating: "word", count: 400).joined(separator: " ")
+        let stories = [item("oversized", oversizedTitle, topic: "space", minutesAgo: 1, text: true),
+                       item("short", "A comet returns", topic: "space", minutesAgo: 2, text: true)]
+        for ai in [false, true] {
+            let plan = BriefingPlanner.plan(input(stories, seconds: 120, ai: ai))
+            XCTAssertEqual(plan.storyIDs, ["short"])
+            XCTAssertLessThanOrEqual(plan.estimatedSeconds, 132)
+            if ai {
+                XCTAssertTrue(plan.segments.contains(.story(storyID: "short", mode: .summary(words: 45),
+                                                            voice: cruz, lead: "")))
+            }
+        }
+    }
+
+    func testOversizedSecondHeadlineCannotHideThirdAfterATopicHasAlreadyFit() {
+        let oversized = Array(repeating: "word", count: 400).joined(separator: " ")
+        let stories = [item("first", "First headline", topic: "space", minutesAgo: 1),
+                       item("second", oversized, topic: "space", minutesAgo: 2),
+                       item("third", "Third headline", topic: "space", minutesAgo: 3)]
+        let plan = BriefingPlanner.plan(input(stories, seconds: 120, ai: false))
+        XCTAssertEqual(plan.storyIDs, ["first", "third"])
+        XCTAssertLessThanOrEqual(plan.estimatedSeconds, 132)
+    }
+
     func testEvenMandatoryTopicHeadlinesCannotExceedOverrun() {
         let topics = (0..<40).map { BriefingInput.TopicInfo(id: "t\($0)", name: "Topic \($0)", voice: dot) }
         let stories = topics.flatMap { items(1, topic: $0.id, outlet: "News", text: false) }

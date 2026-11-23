@@ -199,29 +199,32 @@ public enum BriefingPlanner {
         }
         let length = Double(input.seconds)
 
-        // Give every topic its newest story when the introductions and headlines fit.
+        // Reserve the newest headline that fits from each topic before allocating summaries.
         var choice = Choice()
         for block in blocks {
-            var trial = choice
-            trial.included.insert(block.items[0].storyID)
-            if estimate(assemble(trial, ctx), ctx) <= length * overrun { choice = trial }
+            for item in block.items {
+                var trial = choice
+                trial.included.insert(item.storyID)
+                guard estimate(assemble(trial, ctx), ctx) <= length * overrun else { continue }
+                choice = trial
+                break
+            }
         }
         guard !choice.included.isEmpty else {
             return BriefingPlan(segments: [], estimatedSeconds: 0, storyIDs: [])
         }
 
-        // Summaries first, in priority order, while they stay within their share and the
-        // whole briefing (with each topic's newest story) stays within the length. The first
-        // one that doesn't fit ends the run, so a newer story never loses its summary to an older one.
+        // Allocate summaries in priority order. Later stories may have shorter titles
+        // or faster voices and still fit within the remaining summary and script budgets.
         if input.summariesAvailable {
             var summaryTime = 0.0
             for item in priority where item.hasSourceText {
                 let cost = summaryCost(item, ctx)
-                guard summaryTime + cost <= length * summaryShare else { break }
+                guard summaryTime + cost <= length * summaryShare else { continue }
                 var trial = choice
                 trial.included.insert(item.storyID)
                 trial.summarized.insert(item.storyID)
-                guard estimate(assemble(trial, ctx), ctx) <= length else { break }
+                guard estimate(assemble(trial, ctx), ctx) <= length else { continue }
                 choice = trial
                 summaryTime += cost
             }
@@ -231,7 +234,7 @@ public enum BriefingPlanner {
         for item in priority where !choice.included.contains(item.storyID) {
             var trial = choice
             trial.included.insert(item.storyID)
-            guard estimate(assemble(trial, ctx), ctx) <= length * overrun else { break }
+            guard estimate(assemble(trial, ctx), ctx) <= length * overrun else { continue }
             choice = trial
         }
 

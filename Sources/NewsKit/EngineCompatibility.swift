@@ -27,15 +27,24 @@ public enum EngineCompatibility {
             })
         }
         guard !choices.isEmpty else { return .conflict([]) }
-        let unavailable = choices.filter { $0.availableBackends.isEmpty }
-        let usable = choices.filter { !$0.availableBackends.isEmpty }
-        let common = usable.reduce(Set(installed)) { $0.intersection($1.availableBackends) }
-        if !unavailable.isEmpty && (usable.isEmpty || !common.isEmpty) { return .conflict(unavailable) }
+        if let unavailable = choices.first(where: { $0.availableBackends.isEmpty }) {
+            return .conflict([unavailable])
+        }
+        func commonBackends(_ assignments: [VoiceEngineConflict]) -> Set<String> {
+            assignments.reduce(Set(installed)) { $0.intersection($1.availableBackends) }
+        }
+        let common = commonBackends(choices)
         if let preference, common.contains(preference) { return .resolved(preference) }
         if let first = installed.first(where: common.contains) { return .resolved(first) }
 
-        // A voice that can use every candidate does not contribute to the conflict.
-        let candidates = Set(choices.flatMap(\.availableBackends))
-        return .conflict(choices.filter { Set($0.availableBackends) != candidates })
+        // Remove a voice whenever the remaining voices still conflict. Checking
+        // later assignments first favors earlier voices when several cores exist.
+        var core = choices
+        for index in core.indices.reversed() {
+            var remaining = core
+            remaining.remove(at: index)
+            if commonBackends(remaining).isEmpty { core = remaining }
+        }
+        return .conflict(core)
     }
 }

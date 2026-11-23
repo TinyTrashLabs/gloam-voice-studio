@@ -29,7 +29,9 @@ public struct NewsJob: Codable, Equatable, Identifiable, Sendable {
     }
 
     public enum Event: Sendable {
-        case fetch, summarize
+        /// Recheck model readiness when a queued job actually starts.
+        case fetch(availableBackends: Set<String>)
+        case summarize
         case render(completed: Int, total: Int)
         case finish, cancel
         case fail(String)
@@ -56,8 +58,8 @@ public struct NewsJob: Codable, Equatable, Identifiable, Sendable {
     public func reducing(_ event: Event) throws -> NewsJob {
         var next = self
         switch (state, event) {
-        case (.queued, .fetch):
-            next.state = .fetching
+        case (.queued, .fetch(let available)):
+            next.state = available.contains(backendID) ? .fetching : .failed(unavailableMessage)
             next.recoveryMessage = nil
         case (.fetching, .summarize):
             next.state = .summarizing
@@ -83,7 +85,7 @@ public struct NewsJob: Codable, Equatable, Identifiable, Sendable {
                 next.state = .queued
                 next.recoveryMessage = "Making was interrupted. This episode is queued to resume."
             }
-        case (.failed, .retry(let available)):
+        case (.failed, .retry(let available)), (.cancelled, .retry(let available)):
             next.state = available.contains(backendID) ? .queued : .failed(unavailableMessage)
             next.recoveryMessage = nil
         default:
