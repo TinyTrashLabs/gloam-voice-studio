@@ -328,14 +328,18 @@ enum MCPRoute {
                 let lane = deps.speechLane(for: backend)
                 let result = try await lane.gate.run {
                     await lane.prepare()
-                    return try await lane.engine.synthesize(
-                        backend: backend,
-                        request: SynthesisRequest(
-                            text: text, refAudioPath: refPath, refText: refText,
-                            emotion: emotion, speed: 1.0,
-                            instruct: instruct ?? voiceDirection?.instruct,
-                            language: LineLanguage.engineLanguage(picker: language, detected: lineLanguage),
-                            cfgScaleOverride: voiceDirection?.cfgScale.map(Float.init)))
+                    return try await deps.modelWorkPermit.withModelPermit(
+                        owner: "api", operation: "MCP speech")
+                    {
+                        try await lane.engine.synthesize(
+                            backend: backend,
+                            request: SynthesisRequest(
+                                text: text, refAudioPath: refPath, refText: refText,
+                                emotion: emotion, speed: 1.0,
+                                instruct: instruct ?? voiceDirection?.instruct,
+                                language: LineLanguage.engineLanguage(picker: language, detected: lineLanguage),
+                                cfgScaleOverride: voiceDirection?.cfgScale.map(Float.init)))
+                    }
                 }
                 let wav = WAVEncoder.encode(
                     pcm16: PCM16.data(from: AudioAssembler.normalizePeak(floats: result.samples)),

@@ -364,9 +364,13 @@ final class DialogueComposer {
                     // Must precede queuing work on `engine` (see
                     // TTSResidencyPolicy's deadlock-safety contract).
                     await app.ttsResidency.willUse(app.engine)
-                    let chunk = try await app.engine.synthesizeDialogue(
-                        backend: .dia2,
-                        request: ProviderDialogueRequest(seeded, script: text, prefixes: pass))
+                    let providerRequest = ProviderDialogueRequest(seeded, script: text, prefixes: pass)
+                    let chunk = try await app.workGate.withPermit(
+                        owner: .dialogue, operation: "render pass \(number + 1)")
+                    {
+                        try await self.app.engine.synthesizeDialogue(
+                            backend: .dia2, request: providerRequest)
+                    }
                     levelledChunk = Loudness.leveled(chunk.samples, sampleRate: rate)
                     silent = Loudness.silentFraction(levelledChunk, sampleRate: rate)
                     guard silent > PassReport.degradedAbove, attempt < Self.collapseRetries

@@ -213,7 +213,9 @@ final class ArticleImportModel {
             let hosts = hostNames()
             let request = PodcastScripter.prompt(for: article, targetMinutes: targetMinutes,
                                                  hosts: hosts, tags: tags)
-            let reply = try await app.engine.chat(backend: app.chatLLM, request: request)
+            let reply = try await app.workGate.withPermit(owner: .article, operation: "script article") {
+                try await self.app.engine.chat(backend: self.app.chatLLM, request: request)
+            }
             guard !Task.isCancelled else { return }
             rawReply = reply.text
             let parsed = try PodcastScripter.parse(reply.text, knownTags: tags)

@@ -265,8 +265,7 @@ final class ChatController {
             var sawFinished = false
             do {
                 try await self.app.ensureLLMReady(self.app.chatLLM)
-                let stream = await self.app.engine.chatStream(
-                    backend: self.app.chatLLM, request: request)
+                let stream = self.app.gatedChatStream(request: request)
                 for try await event in stream {
                     switch event {
                     case .delta(let d):
@@ -938,9 +937,13 @@ final class ChatController {
             if Task.isCancelled { return }
             let session: any DialogueStreaming
             do {
-                session = try await self.app.engine.openDialogueSession(
-                    backend: .dia2,
-                    request: ProviderDialogueRequest(script: [], prefixes: [prefix]))
+                let request = ProviderDialogueRequest(script: [], prefixes: [prefix])
+                session = try await self.app.workGate.withPermit(
+                    owner: .chat, operation: "open dialogue speech")
+                {
+                    try await self.app.engine.openDialogueSession(
+                        backend: .dia2, request: request)
+                }
             } catch {
                 if error is CancellationError || Task.isCancelled { return }
                 // The reply itself is unaffected; speak it the ordinary way.
@@ -973,7 +976,7 @@ final class ChatController {
             defer { feeder.cancel() }
 
             do {
-                for try await chunk in session.audio {
+                for try await chunk in self.app.gatedDialogueAudio(session, owner: .chat) {
                     if Task.isCancelled { return }
                     self.enqueueDialogueChunk(chunk)
                 }

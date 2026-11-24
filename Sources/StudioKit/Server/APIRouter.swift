@@ -7,6 +7,28 @@ import VoiceFXKit
 import Darwin
 #endif
 
+/// Host-supplied admission for memory-heavy model calls. StudioKit owns only
+/// this narrow protocol; the desktop app owns the actual global gate.
+public protocol ModelWorkPermitting: Sendable {
+    func withModelPermit<T: Sendable>(
+        owner: String,
+        operation: String,
+        _ body: @Sendable () async throws -> T
+    ) async throws -> T
+}
+
+/// Default for package clients and tests that do not have an app-wide gate.
+public struct ImmediateModelWorkPermit: ModelWorkPermitting {
+    public init() {}
+    public func withModelPermit<T: Sendable>(
+        owner: String,
+        operation: String,
+        _ body: @Sendable () async throws -> T
+    ) async throws -> T {
+        try await body()
+    }
+}
+
 public enum APIRouter {
     /// Peak RSS in GB, 2dp — macOS ru_maxrss is bytes (health-endpoint parity).
     static func memGb() -> Double {
@@ -293,7 +315,11 @@ public enum APIRouter {
                 // has to start here at the route, not only inside the engine.
                 let result = try await Task(priority: GloamEngine.modelWorkPriority) {
                     try await deps.gate.run {
-                        try await deps.engine.chat(backend: backend, request: chatReq)
+                        try await deps.modelWorkPermit.withModelPermit(
+                            owner: "api", operation: "chat completion")
+                        {
+                            try await deps.engine.chat(backend: backend, request: chatReq)
+                        }
                     }
                 }.value
                 deps.log.record(.init(
@@ -579,8 +605,12 @@ public enum APIRouter {
                             // Interleaved: with a chat stream in flight this runs
                             // between its deltas (speak-while-generating); with
                             // none it is exactly `synthesize`.
-                            return try await lane.engine.synthesizeInterleaved(
-                                backend: backend, request: synthRequest)
+                            return try await deps.modelWorkPermit.withModelPermit(
+                                owner: "api", operation: "speech")
+                            {
+                                try await lane.engine.synthesizeInterleaved(
+                                    backend: backend, request: synthRequest)
+                            }
                         }
                     }.value
                 } catch is RequestGate.Busy {
@@ -647,7 +677,11 @@ public enum APIRouter {
                 let seconds = try await Task(priority: GloamEngine.modelWorkPriority) {
                     try await lane.gate.run {
                         await lane.prepare()
-                        return try await lane.engine.warm(backend: backend, request: warmRequest)
+                        return try await deps.modelWorkPermit.withModelPermit(
+                            owner: "api", operation: "speech warmup")
+                        {
+                            try await lane.engine.warm(backend: backend, request: warmRequest)
+                        }
                     }
                 }.value
                 var json: [String: Any] = ["model": backend.rawValue, "seconds": seconds]
@@ -704,23 +738,32 @@ public enum APIRouter {
                     let session = try await Task(priority: GloamEngine.modelWorkPriority) {
                         try await deps.gate.run {
                             await deps.prepareTTS()
-                            return try await deps.engine.openDialogueSession(
-                                backend: .dia2, request: providerRequest)
+                            return try await deps.modelWorkPermit.withModelPermit(
+                                owner: "api", operation: "open dialogue stream")
+                            {
+                                try await deps.engine.openDialogueSession(
+                                    backend: .dia2, request: providerRequest)
+                            }
                         }
                     }.value
                     deps.log.record(.init(
                         method: "POST", path: "/v1/audio/dialogue", status: 200,
                         model: BackendID.dia2.rawValue, voice: nil, instruct: nil,
                         durationMs: Int(Date().timeIntervalSince(start) * 1000)))
-                    return streamingWAVResponse(session: session, sampleRate: rate)
+                    return streamingWAVResponse(
+                        session: session, sampleRate: rate, permit: deps.modelWorkPermit)
                 }
                 let chunk: DialogueChunk
                 do {
                     chunk = try await Task(priority: GloamEngine.modelWorkPriority) {
                         try await deps.gate.run {
                             await deps.prepareTTS()
-                            return try await deps.engine.synthesizeDialogue(
-                                backend: .dia2, request: providerRequest)
+                            return try await deps.modelWorkPermit.withModelPermit(
+                                owner: "api", operation: "dialogue")
+                            {
+                                try await deps.engine.synthesizeDialogue(
+                                    backend: .dia2, request: providerRequest)
+                            }
                         }
                     }.value
                 } catch is RequestGate.Busy {
@@ -868,7 +911,11 @@ public enum APIRouter {
             result = try await Task(priority: GloamEngine.modelWorkPriority) {
                 try await lane.gate.run {
                     await lane.prepare()
-                    return try await lane.engine.synthesize(backend: backend, request: synth)
+                    return try await deps.modelWorkPermit.withModelPermit(
+                        owner: "api", operation: "design voice")
+                    {
+                        try await lane.engine.synthesize(backend: backend, request: synth)
+                    }
                 }
             }.value
         } catch is RequestGate.Busy {
@@ -1084,6 +1131,12 @@ private final class SpeechPieces: @unchecked Sendable {
     func next() async throws -> SpeechPiece? { try await iterator.next() }
 }
 
+private actor StreamCompletionCount {
+    private var value = 0
+    func set(_ value: Int) { self.value = value }
+    func get() -> Int { value }
+}
+
 /// `stream: true` on /v1/audio/speech: renders through the engine's streaming
 /// path (`synthesizeStreamInterleaved`, so it interleaves with a streamed chat
 /// reply exactly as the whole-take route does) and sends a streaming WAV.
@@ -1105,12 +1158,16 @@ private func streamedSpeech(backend: BackendID, request: SynthesisRequest, gainD
         do {
             try await lane.gate.run {
                 await lane.prepare()
-                for try await chunk in await lane.engine.synthesizeStreamInterleaved(
-                    backend: backend, request: request)
+                try await deps.modelWorkPermit.withModelPermit(
+                    owner: "api", operation: "stream speech")
                 {
-                    let samples = AudioAssembler.applyGain(floats: chunk.samples, db: gainDb)
-                    continuation.yield(SpeechPiece(sampleRate: chunk.sampleRate,
-                                                   pcm: PCM16.data(from: samples)))
+                    for try await chunk in await lane.engine.synthesizeStreamInterleaved(
+                        backend: backend, request: request)
+                    {
+                        let samples = AudioAssembler.applyGain(floats: chunk.samples, db: gainDb)
+                        continuation.yield(SpeechPiece(sampleRate: chunk.sampleRate,
+                                                       pcm: PCM16.data(from: samples)))
+                    }
                 }
             }
             continuation.finish()
@@ -1137,7 +1194,7 @@ private func streamedSpeech(backend: BackendID, request: SynthesisRequest, gainD
 /// first piece's sample rate, then every piece's PCM as it comes.
 func streamingSpeechResponse(first: SpeechPiece,
                              next: @escaping @Sendable () async throws -> SpeechPiece?) -> Response {
-    Response(
+    return Response(
         status: .ok,
         headers: [.contentType: "audio/wav", .cacheControl: "no-cache"],
         body: ResponseBody { writer in
@@ -1159,14 +1216,27 @@ func streamingSpeechResponse(first: SpeechPiece,
 /// 0xFFFFFFFF sizes (the convention players accept for an open-ended stream),
 /// then each chunk's samples as little-endian 16-bit PCM as they arrive.
 private func streamingWAVResponse(session: any DialogueStreaming,
-                                  sampleRate: Int) -> Response {
-    Response(
+                                  sampleRate: Int,
+                                  permit: any ModelWorkPermitting) -> Response {
+    let (audio, continuation) = AsyncThrowingStream<DialogueChunk, Error>.makeStream()
+    let work = Task(priority: GloamEngine.modelWorkPriority) {
+        do {
+            try await permit.withModelPermit(owner: "api", operation: "stream dialogue") {
+                for try await chunk in session.audio { continuation.yield(chunk) }
+            }
+            continuation.finish()
+        } catch {
+            continuation.finish(throwing: error)
+        }
+    }
+    continuation.onTermination = { _ in work.cancel() }
+    return Response(
         status: .ok,
         headers: [.contentType: "audio/wav"],
         body: ResponseBody { writer in
             try await writer.write(ByteBuffer(data: WAVEncoder.streamingHeader(
                 sampleRate: sampleRate)))
-            for try await chunk in session.audio {
+            for try await chunk in audio {
                 try await writer.write(ByteBuffer(data: PCM16.data(from: chunk.samples)))
             }
             try await writer.finish(nil)
@@ -1188,20 +1258,24 @@ private func streamedChatCompletion(backend: LLMBackendID, request: ChatRequest,
     let (frames, continuation) = AsyncThrowingStream<ByteBuffer, Error>.makeStream()
     let work = Task(priority: GloamEngine.modelWorkPriority) {
         defer { temporaryImages.forEach { try? FileManager.default.removeItem(at: $0) } }
-        var completionTokens = 0
+        let completionTokens = StreamCompletionCount()
         do {
-            var first = true
-            for try await event in await deps.engine.chatStream(backend: backend, request: request) {
-                switch event {
-                case .delta(let text):
-                    guard !text.isEmpty else { continue }
-                    continuation.yield(ByteBuffer(string: try ChatCompletionChunk.delta(model: model, text: text, first: first).sseFrame()))
-                    first = false
-                case .finished(let result):
-                    completionTokens = result.usage.completionTokens
-                    continuation.yield(ByteBuffer(string: try ChatCompletionChunk.stop(
-                        model: model, promptTokens: result.usage.promptTokens,
-                        completionTokens: result.usage.completionTokens).sseFrame()))
+            try await deps.modelWorkPermit.withModelPermit(
+                owner: "api", operation: "stream chat completion")
+            {
+                var first = true
+                for try await event in await deps.engine.chatStream(backend: backend, request: request) {
+                    switch event {
+                    case .delta(let text):
+                        guard !text.isEmpty else { continue }
+                        continuation.yield(ByteBuffer(string: try ChatCompletionChunk.delta(model: model, text: text, first: first).sseFrame()))
+                        first = false
+                    case .finished(let result):
+                        await completionTokens.set(result.usage.completionTokens)
+                        continuation.yield(ByteBuffer(string: try ChatCompletionChunk.stop(
+                            model: model, promptTokens: result.usage.promptTokens,
+                            completionTokens: result.usage.completionTokens).sseFrame()))
+                    }
                 }
             }
             continuation.yield(ByteBuffer(string: "data: [DONE]\n\n"))
@@ -1213,7 +1287,7 @@ private func streamedChatCompletion(backend: LLMBackendID, request: ChatRequest,
         } catch {
             // Headers are already out, so the failure travels in-band.
             let detail = "chat failed for \(model): \(error)"
-            APIRouter.logError("\(detail) (stream, \(completionTokens) tokens out)")
+            APIRouter.logError("\(detail) (stream, \(await completionTokens.get()) tokens out)")
             let payload = (try? JSONSerialization.data(withJSONObject: ["error": ["message": detail]])) ?? Data()
             continuation.yield(ByteBuffer(string: "data: " + String(decoding: payload, as: UTF8.self) + "\n\n"))
             continuation.finish()

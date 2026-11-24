@@ -87,6 +87,8 @@ final class AppModel {
     }
 
     let voices: VoiceLibrary
+    /// One admission point for every memory-heavy local model call in the app.
+    let workGate = AppWorkGate()
     let history: HistoryStore
     let engine: GloamEngine
     /// Second engine holding only the chat voice: TTS here overlaps the main
@@ -277,8 +279,52 @@ final class AppModel {
             ChatTurn(role: .system, content: kind.instruction),
             ChatTurn(role: .user, content: text),
         ], maxTokens: 300)
-        let result = try await engine.chat(backend: chatLLM, request: request)
+        let result = try await workGate.withPermit(owner: .studio, operation: "expand prompt") {
+            try await self.engine.chat(backend: self.chatLLM, request: request)
+        }
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Holds global model admission for the lifetime of a chat stream. The
+    /// producer owns the permit; consumers remain outside its task-local
+    /// context, so speech they enqueue waits normally instead of looking like
+    /// a nested acquisition.
+    func gatedChatStream(request: ChatRequest) -> AsyncThrowingStream<ChatEvent, Error> {
+        let (stream, continuation) = AsyncThrowingStream<ChatEvent, Error>.makeStream()
+        let backend = chatLLM
+        let producer = Task { [workGate, engine] in
+            do {
+                try await workGate.withPermit(owner: .chat, operation: "stream reply") {
+                    for try await event in await engine.chatStream(backend: backend, request: request) {
+                        continuation.yield(event)
+                    }
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in producer.cancel() }
+        return stream
+    }
+
+    func gatedDialogueAudio(
+        _ session: any DialogueStreaming,
+        owner: WorkOwner
+    ) -> AsyncThrowingStream<DialogueChunk, Error> {
+        let (stream, continuation) = AsyncThrowingStream<DialogueChunk, Error>.makeStream()
+        let producer = Task { [workGate] in
+            do {
+                try await workGate.withPermit(owner: owner, operation: "stream dialogue speech") {
+                    for try await chunk in session.audio { continuation.yield(chunk) }
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in producer.cancel() }
+        return stream
     }
 
     func recordTTSSpeed(backend: BackendID, audioSeconds: Double, wallSeconds: Double) {
@@ -432,6 +478,20 @@ final class AppModel {
             caps.supports($0) && downloads.state(for: $0) == .ready && hasSufficientRAM(for: $0)
                 && (!$0.spec.needsLicenseAck || didAck($0))
         }
+    }
+
+    /// A fresh adapter so model downloads, license acknowledgements and the
+    /// selected backend are evaluated at the moment an episode is queued.
+    func newsBackendResolver() -> NewsBackendResolver {
+        let studioBackends = BackendID.on(.studio)
+        let normalOrder = BackendID.autoSwitchPreference
+            + studioBackends.filter { !BackendID.autoSwitchPreference.contains($0) }
+        let installed = normalOrder.filter {
+            downloads.state(for: $0) == .ready && hasSufficientRAM(for: $0)
+        }
+        return NewsBackendResolver(
+            voices: voices, installedBackends: installed, currentBackend: backend,
+            isLicenseAcknowledged: didAck)
     }
 
     /// Picking a voice the current engine can't speak used to leave Studio on a
@@ -1466,9 +1526,12 @@ final class AppModel {
         // deadlock-safety contract). Not for the Neural Engine lane: the policy
         // keeps one GPU model resident, and the ANE model is not one.
         if backend.speechFamily == .gpu { await ttsResidency.willUse(engine) }
-        let raw = interleaved
-            ? try await engine.synthesizeInterleaved(backend: backend, request: request)
-            : try await engine.synthesize(backend: backend, request: request)
+        let raw = try await workGate.withPermit(owner: .studio, operation: "synthesize line") {
+            if interleaved {
+                return try await engine.synthesizeInterleaved(backend: backend, request: request)
+            }
+            return try await engine.synthesize(backend: backend, request: request)
+        }
         return await finishLine(raw, text: text, backend: backend, emotion: emotion,
                               resolvedVoice: resolvedVoice, recordHistory: recordHistory)
     }
@@ -1496,11 +1559,24 @@ final class AppModel {
         var request = line.request
         request.firstChunkFrames = firstChunkFrames
         request.talkSession = talkSession
+        let streamRequest = request
         let backend = line.backend, engine = line.engine
         if backend.speechFamily == .gpu { await ttsResidency.willUse(engine) }
-        let chunks = interleaved
-            ? await engine.synthesizeStreamInterleaved(backend: backend, request: request)
-            : await engine.synthesizeStream(backend: backend, request: request)
+        let (chunks, continuation) = AsyncThrowingStream<SynthesisChunk, Error>.makeStream()
+        let producer = Task { [workGate] in
+            do {
+                try await workGate.withPermit(owner: .chat, operation: "stream speech") {
+                    let source = interleaved
+                        ? await engine.synthesizeStreamInterleaved(backend: backend, request: streamRequest)
+                        : await engine.synthesizeStream(backend: backend, request: streamRequest)
+                    for try await chunk in source { continuation.yield(chunk) }
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in producer.cancel() }
         return (chunks, line.resolvedVoice.map { voices.gainDb(for: $0) } ?? 0)
     }
 
@@ -1825,9 +1901,12 @@ final class AppModel {
 
                 await ttsResidency.willUse(engine)
                 let started = Date()
-                let chunk = try await engine.synthesizeDialogue(
-                    backend: backend,
-                    request: ProviderDialogueRequest(script: text, prefixes: prefixes))
+                let providerRequest = ProviderDialogueRequest(script: text, prefixes: prefixes)
+                let sceneBackend = backend
+                let chunk = try await workGate.withPermit(owner: .studio, operation: "dialogue scene") {
+                    try await self.engine.synthesizeDialogue(
+                        backend: sceneBackend, request: providerRequest)
+                }
                 let wall = Date().timeIntervalSince(started)
                 recordTTSSpeed(backend: backend,
                                audioSeconds: Double(chunk.samples.count) / rate,
@@ -2047,12 +2126,15 @@ final class AppModel {
             case .builtinSpeaker(let speaker): request.speaker = speaker
             case .style(let url): request.styleURL = url
             }
+            let finalRequest = request
             // Must precede queuing work on `engine` (TTSResidencyPolicy's
             // deadlock-safety contract). This swaps the resident model to the
             // preset's engine — including out of Dia2, which is fine: the
             // upgrade is preparation for Dialogue, not part of a pass.
             await ttsResidency.willUse(engine)
-            let raw = try await engine.synthesize(backend: source, request: request)
+            let raw = try await workGate.withPermit(owner: .studio, operation: "prepare dialogue voice") {
+                try await self.engine.synthesize(backend: source, request: finalRequest)
+            }
             let samples = AudioAssembler.normalizePeak(floats: raw.samples)
             let wav = WAVEncoder.encode(pcm16: PCM16.data(from: samples),
                                         sampleRate: raw.sampleRate)
@@ -2115,7 +2197,9 @@ final class AppModel {
                 text: line, emotion: .neutral, instruct: instruct,
                 language: foundryLanguage == "auto" ? nil : foundryLanguage)
             await ttsResidency.willUse(engine)
-            let raw = try await engine.synthesize(backend: designBackend, request: request)
+            let raw = try await workGate.withPermit(owner: .studio, operation: "design voice") {
+                try await self.engine.synthesize(backend: designBackend, request: request)
+            }
             let samples = AudioAssembler.normalizePeak(floats: raw.samples)
             let wav = WAVEncoder.encode(pcm16: PCM16.data(from: samples), sampleRate: raw.sampleRate)
             let seconds = Double(samples.count) / Double(raw.sampleRate)
@@ -2217,7 +2301,9 @@ final class AppModel {
                                        exaggerationOverride: expr.chatterboxExaggeration)
                 let bakeEngine = speechEngine(for: baker, default: engine)
                 if baker.speechFamily == .gpu { await ttsResidency.willUse(bakeEngine) }
-                let raw = try await bakeEngine.synthesize(backend: baker, request: request)
+                let raw = try await workGate.withPermit(owner: .studio, operation: "bake expression") {
+                    try await bakeEngine.synthesize(backend: baker, request: request)
+                }
                 let samples = AudioAssembler.normalizePeak(floats: raw.samples)
                 let wav = WAVEncoder.encode(pcm16: PCM16.data(from: samples), sampleRate: raw.sampleRate)
                 try voices.saveAt(slug: "\(baseSlug)-\(expr.rawValue)",
@@ -2299,6 +2385,7 @@ final class AppModel {
             engine: engine, voices: voices, defaultBackend: backend,
             defaultLLM: resolvedServerDefaultLLM(),
             log: apiLog,
+            modelWorkPermit: workGate,
             neuralEngine: neuralSpeechEngine,
             // Live reads (not captured values): the Settings pickers take
             // effect on the next request without rebuilding the server.
