@@ -11,9 +11,20 @@ struct StoryView: View {
     var body: some View {
         let site = news.source(story.sourceID)
         VStack(alignment: .leading, spacing: 16) {
-            Text(story.title).font(.largeTitle.bold()).textSelection(.enabled)
-            Text(news.outlet(for: story)).font(.headline)
-            if let date = story.published { Text(date, format: .dateTime.year().month().day()).foregroundStyle(.secondary) }
+            HStack(alignment: .top, spacing: 22) {
+                NewsArtwork(story: story, news: news, width: 164, height: 142)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(news.outlet(for: story))
+                        .font(.system(.callout, design: .monospaced, weight: .medium))
+                        .foregroundStyle(Brand.accent)
+                    Text(story.title)
+                        .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                        .textSelection(.enabled).accessibilityAddTraits(.isHeader)
+                    if let date = story.published {
+                        Text(date, format: .dateTime.year().month().day()).foregroundStyle(.secondary)
+                    }
+                }
+            }
             if !story.also.isEmpty {
                 Text("Also reported by " + story.also.compactMap { news.source($0)?.title }.joined(separator: ", "))
                     .font(.callout)

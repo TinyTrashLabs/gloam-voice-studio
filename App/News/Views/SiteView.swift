@@ -8,8 +8,14 @@ struct SiteView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(site.title).font(.largeTitle.bold())
-            if let host = site.site.host { Text(host).foregroundStyle(.secondary) }
+            HStack(spacing: 18) {
+                NewsArtwork(logo: site.logoURL, cover: site.topicID.map { "TopicCover/" + $0 },
+                            outlet: site.title, width: 92, height: 92, remote: news.fixture == nil)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(site.title).font(.newsMasthead).accessibilityAddTraits(.isHeader)
+                    if let host = site.site.host { Text(host).foregroundStyle(.secondary) }
+                }
+            }
             if let summary = site.summary { Text(summary) }
             if site.playerOnly { Text("Listen on the publisher’s website.").font(.callout) }
             if let terms = site.terms { Text(terms).font(.caption).foregroundStyle(.secondary) }
@@ -29,7 +35,7 @@ struct SiteView: View {
                 }
                 BrowserButton(title: "Visit website", url: site.site, id: "news-open-site")
             }
-            Text("Latest").font(.title2.bold())
+            Text("Latest").font(.newsHeadline).accessibilityAddTraits(.isHeader)
             let stories = news.stories(for: site.id)
             if stories.isEmpty { Text("No saved stories from this site.").foregroundStyle(.secondary) }
             StoryList(news: news, stories: stories)

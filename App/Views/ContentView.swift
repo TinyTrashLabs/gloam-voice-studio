@@ -48,7 +48,7 @@ struct ContentView: View {
             get: { model.news?.showsPlayer ?? false },
             set: { model.news?.showsPlayer = $0 }
         )) {
-            if let player = model.news?.player { NewsPlayerView(player: player) }
+            if let news = model.news, let player = news.player { NewsPlayerView(news: news, player: player) }
         }
         .sheet(isPresented: .constant(section != .news && !model.didAcceptCloneConsent)) {
             ConsentSheet()

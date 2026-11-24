@@ -6,7 +6,7 @@ struct MakingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Making").font(.largeTitle.bold())
+            Text("Making").font(.newsMasthead)
             if let playable = news.maker?.playable {
                 Button("Play while making") { news.maker?.playAvailable() }
                     .accessibilityIdentifier("news-play-progressive")
@@ -74,7 +74,7 @@ struct HeardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Heard").font(.largeTitle.bold())
+            Text("Heard").font(.newsMasthead)
             Picker("Episode kind", selection: $filter) {
                 Text("All").tag(nil as HeardEpisode.Kind?)
                 Text("Briefings").tag(Optional(HeardEpisode.Kind.briefing))
@@ -92,8 +92,19 @@ struct HeardView: View {
             ForEach(episodes) { episode in
                 HStack {
                     Button { news.playEpisode(episode) } label: {
-                        Label(episode.title, systemImage: "play.circle")
+                        HStack(spacing: 12) {
+                            NewsArtwork(episode: episode, news: news, size: 50)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(episode.title).font(.newsHeadline)
+                                Text(episode.createdAt, format: .dateTime.month().day())
+                                    .font(.caption).foregroundStyle(Brand.fgDim)
+                            }
+                            Image(systemName: "play.circle").foregroundStyle(Brand.accent)
+                                .accessibilityHidden(true)
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Play \(episode.title)")
                     .accessibilityIdentifier("news-heard-play-" + episode.id.uuidString)
                     Spacer()
                     if episode.containsAISummary { Text("AI summary").foregroundStyle(.secondary) }
@@ -211,10 +222,15 @@ struct NewsMiniPlayer: View {
                 }
                 .accessibilityIdentifier("news-mini-toggle")
                 Button { news.showsPlayer = true } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(episode.title).font(.headline).lineLimit(1)
-                        if player.isWaiting { Text("Finishing the next story…").font(.caption) }
-                        else if let chapter = player.currentChapter { Text(chapter.title).font(.caption).lineLimit(1) }
+                    HStack(spacing: 9) {
+                        NewsArtwork(episode: episode, news: news, size: 36)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(episode.title).font(.headline).lineLimit(1)
+                            if player.isWaiting { Text("Finishing the next story…").font(.caption) }
+                            else if let chapter = player.currentChapter, chapter.title != episode.title {
+                                Text(chapter.title).font(.caption).foregroundStyle(Brand.fgDim).lineLimit(1)
+                            }
+                        }
                     }
                 }
                 .buttonStyle(.plain).accessibilityIdentifier("news-open-player")
@@ -231,13 +247,23 @@ struct NewsMiniPlayer: View {
 }
 
 struct NewsPlayerView: View {
+    let news: NewsCoordinator
     let player: NewsPlayer
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            HStack {
-                Text(player.episode?.title ?? "News player").font(.title.bold())
+            HStack(alignment: .top, spacing: 16) {
+                if let episode = player.episode {
+                    NewsArtwork(episode: episode, news: news, size: 96)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(player.episode?.title ?? "News player")
+                        .font(.system(.title, design: .serif, weight: .semibold))
+                    if let outlet = player.currentChapter?.outlet {
+                        Text(outlet).font(.callout).foregroundStyle(Brand.fgDim)
+                    }
+                }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }

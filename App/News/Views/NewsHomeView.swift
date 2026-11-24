@@ -6,31 +6,18 @@ struct NewsHomeView: View {
     @State private var minutes = 2
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 22) {
             HStack {
-                Text("News").font(.largeTitle.bold())
+                Text("News").font(.newsMasthead).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Paste a link…") { news.sheet = .paste("") }.accessibilityIdentifier("news-paste-link")
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Your briefing", systemImage: "waveform").font(.headline)
-                Text("\(news.newCount) new stories").font(.title2.bold())
-                if !news.summariesAvailable {
-                    Text("Headlines only. Summaries need a local chat model.").foregroundStyle(.secondary)
+                Button {
+                    news.sheet = .paste("")
+                } label: {
+                    Label("Paste a link…", systemImage: "link")
                 }
-                HStack {
-                    Picker("Minutes", selection: $minutes) {
-                        ForEach([2, 5, 10], id: \.self) { value in Text("\(value) minutes").tag(value) }
-                    }
-                    .fixedSize().accessibilityIdentifier("news-briefing-length")
-                    Button("Make briefing") { news.makeBriefing(seconds: minutes * 60) }
-                        .buttonStyle(.borderedProminent).accessibilityIdentifier("news-make-briefing")
-                    Button(news.mainVoice?.name ?? "Choose voices") { news.show(.voices) }
-                        .accessibilityIdentifier("news-briefing-voices")
-                }
+                .accessibilityIdentifier("news-paste-link")
             }
-            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Brand.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            briefing
             if news.maker?.jobs.contains(where: { job in
                 switch job.state {
                 case .queued, .fetching, .summarizing, .rendering: true
@@ -40,7 +27,9 @@ struct NewsHomeView: View {
                 Button("Making episodes") { news.show(.making) }
             }
             if let episode = news.heard?.episodes.first {
-                Button("Ready to play · " + episode.title) { news.playEpisode(episode) }
+                Button { news.playEpisode(episode) } label: {
+                    Label(episode.title, systemImage: "play.circle.fill")
+                }
             }
             if news.sidebarSites.contains(where: { $0.lastError == NewsStore.offlineMessage }) {
                 Label(NewsStore.offlineMessage, systemImage: "wifi.slash")
@@ -55,7 +44,7 @@ struct NewsHomeView: View {
                 }
             }
             HStack {
-                Text("Latest").font(.title.bold())
+                Text("Latest").font(.newsHeadline).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Picker("Topic", selection: $news.topicFilter) {
                     Text("All topics").tag(nil as String?)
@@ -72,6 +61,75 @@ struct NewsHomeView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("news-home")
     }
+
+    private var briefing: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Your briefing")
+                .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text("\(news.newCount) new stories")
+                .font(.headline).foregroundStyle(Brand.accent)
+            if !news.summariesAvailable {
+                Text("Headlines only. Summaries need a local chat model.")
+                    .font(.callout).foregroundStyle(Brand.fgDim)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { briefingLength; makeBriefing; briefingVoices }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack { briefingLength; makeBriefing }
+                    briefingVoices
+                }
+            }
+        }
+        .padding(.vertical, 24)
+        .padding(.leading, 24)
+        .padding(.trailing, 28)
+        .frame(maxWidth: .infinity, minHeight: 204, alignment: .leading)
+        .background(alignment: .trailing) {
+            GeometryReader { geometry in
+                let width = min(geometry.size.width, max(280, geometry.size.width * 0.60))
+                Image("BriefingCover").resizable().scaledToFill()
+                    .frame(width: width, height: geometry.size.height).clipped()
+                    .mask {
+                        LinearGradient(stops: [.init(color: .clear, location: 0),
+                                               .init(color: .black.opacity(0.16), location: 0.27),
+                                               .init(color: .black, location: 0.84)],
+                                       startPoint: .leading, endPoint: .trailing)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .accessibilityHidden(true)
+        }
+        .background(Brand.ink2)
+        .clipShape(.rect(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14).strokeBorder(Brand.fg.opacity(0.12))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var briefingLength: some View {
+        Picker("Length", selection: $minutes) {
+            ForEach([2, 5, 10], id: \.self) { value in Text("\(value) minutes").tag(value) }
+        }
+        .labelsHidden()
+        .fixedSize().accessibilityIdentifier("news-briefing-length")
+    }
+
+    private var makeBriefing: some View {
+        Button("Make briefing") { news.makeBriefing(seconds: minutes * 60) }
+            .buttonStyle(.borderedProminent).accessibilityIdentifier("news-make-briefing")
+    }
+
+    private var briefingVoices: some View {
+        Button {
+            news.show(.voices)
+        } label: {
+            Label(news.mainVoice?.name ?? "Choose voices", systemImage: "waveform")
+        }
+        .accessibilityIdentifier("news-briefing-voices")
+    }
 }
 
 struct StoryList: View {
@@ -85,20 +143,25 @@ struct StoryList: View {
                 Button {
                     news.show(.story(story.id))
                 } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: story.sourceID == NewsSource.linksSourceID ? "link" : "newspaper")
-                            .foregroundStyle(Brand.accent).frame(width: 32)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(story.title).font(.headline).lineLimit(2)
+                    HStack(spacing: 16) {
+                        NewsArtwork(story: story, news: news, width: 110, height: 78)
+                        VStack(alignment: .leading, spacing: 4) {
                             let topic = news.store.snapshot.topics.first { $0.sourceIDs.contains(story.sourceID) }
                             let age = Self.ages.localizedString(for: story.published ?? story.fetched, relativeTo: news.now)
                             Text([news.outlet(for: story), age, topic?.name].compactMap { $0 }.joined(separator: " · "))
-                                .font(.callout).foregroundStyle(.secondary)
+                                .font(.system(.caption, design: .monospaced, weight: .medium))
+                                .foregroundStyle(Brand.fgDim)
+                                .lineLimit(1)
+                            Text(story.title).font(.newsHeadline).lineLimit(2)
+                            if !story.excerpt.isEmpty {
+                                Text(story.excerpt).font(.callout).foregroundStyle(Brand.fgDim).lineLimit(2)
+                            }
                         }
                         Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                            .foregroundStyle(Brand.fgDim).accessibilityHidden(true)
                     }
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 12)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
