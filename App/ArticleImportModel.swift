@@ -209,7 +209,7 @@ final class ArticleImportModel {
         do {
             try await app.ensureLLMReady(app.chatLLM)
             guard !Task.isCancelled else { return }
-            let tags = Set((try? await app.engine.nonverbalTags(backend: .dia2)) ?? [])
+            let tags = Set((try? await app.loadDialogueTags(owner: .article)) ?? [])
             let hosts = hostNames()
             let request = PodcastScripter.prompt(for: article, targetMinutes: targetMinutes,
                                                  hosts: hosts, tags: tags)

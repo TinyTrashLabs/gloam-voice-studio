@@ -309,14 +309,17 @@ final class AppModel {
     }
 
     func gatedDialogueAudio(
-        _ session: any DialogueStreaming,
+        request: ProviderDialogueRequest,
         owner: WorkOwner
     ) -> AsyncThrowingStream<DialogueChunk, Error> {
         let (stream, continuation) = AsyncThrowingStream<DialogueChunk, Error>.makeStream()
-        let producer = Task { [workGate] in
+        let producer = Task { [workGate, ttsResidency, engine] in
             do {
                 try await workGate.withPermit(owner: owner, operation: "stream dialogue speech") {
-                    for try await chunk in session.audio { continuation.yield(chunk) }
+                    await ttsResidency.willUse(engine)
+                    try await engine.streamFiniteDialogue(backend: .dia2, request: request) { chunk in
+                        continuation.yield(chunk)
+                    }
                 }
                 continuation.finish()
             } catch {
@@ -325,6 +328,13 @@ final class AppModel {
         }
         continuation.onTermination = { _ in producer.cancel() }
         return stream
+    }
+
+    func loadDialogueTags(owner: WorkOwner) async throws -> [String] {
+        try await workGate.withPermit(owner: owner, operation: "load dialogue tags") {
+            await self.ttsResidency.willUse(self.engine)
+            return try await self.engine.nonverbalTags(backend: .dia2)
+        }
     }
 
     func recordTTSSpeed(backend: BackendID, audioSeconds: Double, wallSeconds: Double) {
@@ -1427,8 +1437,12 @@ final class AppModel {
         loadingBackend = backend
         defer { modelOpInFlight = false; loadingBackend = nil }
         let target = speechEngine(for: backend, default: engine)
-        if backend.speechFamily == .gpu { await ttsResidency.willUse(target) }
-        do { try await target.preload(backend: backend) }
+        do {
+            try await workGate.withPermit(owner: .studio, operation: "load speech model") {
+                if backend.speechFamily == .gpu { await self.ttsResidency.willUse(target) }
+                try await target.preload(backend: backend)
+            }
+        }
         catch { generationError = describeAny(error) }
         await refreshEngineStatus()
     }
@@ -1448,9 +1462,17 @@ final class AppModel {
         modelOpInFlight = true
         defer { modelOpInFlight = false }
         chatLLM = backend
-        do { try await engine.preloadLLM(backend: backend) }
+        do { try await Self.preloadChatModel(backend, engine: engine, gate: workGate) }
         catch { generationError = describeAny(error) }
         await refreshEngineStatus()
+    }
+
+    nonisolated static func preloadChatModel(
+        _ backend: LLMBackendID, engine: GloamEngine, gate: AppWorkGate
+    ) async throws {
+        try await gate.withPermit(owner: .chat, operation: "load chat model") {
+            try await engine.preloadLLM(backend: backend)
+        }
     }
 
     func unloadModel() async {
@@ -1515,7 +1537,8 @@ final class AppModel {
                         speed: Float, recordHistory: Bool = true,
                         interleaved: Bool = false,
                         backendOverride: BackendID? = nil,
-                        engineOverride: GloamEngine? = nil) async throws -> SynthesisResult {
+                        engineOverride: GloamEngine? = nil,
+                        workOwner: WorkOwner = .studio) async throws -> SynthesisResult {
         let line = try await prepareLine(
             text: text, voiceSlug: voiceSlug, emotion: emotion, expression: expression,
             designing: designing, speed: speed,
@@ -1525,8 +1548,8 @@ final class AppModel {
         // Must precede queuing work on `engine` (see TTSResidencyPolicy's
         // deadlock-safety contract). Not for the Neural Engine lane: the policy
         // keeps one GPU model resident, and the ANE model is not one.
-        if backend.speechFamily == .gpu { await ttsResidency.willUse(engine) }
-        let raw = try await workGate.withPermit(owner: .studio, operation: "synthesize line") {
+        let raw = try await workGate.withPermit(owner: workOwner, operation: "synthesize line") {
+            if backend.speechFamily == .gpu { await self.ttsResidency.willUse(engine) }
             if interleaved {
                 return try await engine.synthesizeInterleaved(backend: backend, request: request)
             }
@@ -1561,11 +1584,11 @@ final class AppModel {
         request.talkSession = talkSession
         let streamRequest = request
         let backend = line.backend, engine = line.engine
-        if backend.speechFamily == .gpu { await ttsResidency.willUse(engine) }
         let (chunks, continuation) = AsyncThrowingStream<SynthesisChunk, Error>.makeStream()
-        let producer = Task { [workGate] in
+        let producer = Task { [workGate, ttsResidency] in
             do {
                 try await workGate.withPermit(owner: .chat, operation: "stream speech") {
+                    if backend.speechFamily == .gpu { await ttsResidency.willUse(engine) }
                     let source = interleaved
                         ? await engine.synthesizeStreamInterleaved(backend: backend, request: streamRequest)
                         : await engine.synthesizeStream(backend: backend, request: streamRequest)
@@ -1899,12 +1922,12 @@ final class AppModel {
                     for: DialogueRequest(turns: turns, voices: scene.voices.map { $0 }),
                     knownTags: [])
 
-                await ttsResidency.willUse(engine)
                 let started = Date()
                 let providerRequest = ProviderDialogueRequest(script: text, prefixes: prefixes)
                 let sceneBackend = backend
                 let chunk = try await workGate.withPermit(owner: .studio, operation: "dialogue scene") {
-                    try await self.engine.synthesizeDialogue(
+                    await self.ttsResidency.willUse(self.engine)
+                    return try await self.engine.synthesizeDialogue(
                         backend: sceneBackend, request: providerRequest)
                 }
                 let wall = Date().timeIntervalSince(started)
@@ -2131,9 +2154,10 @@ final class AppModel {
             // deadlock-safety contract). This swaps the resident model to the
             // preset's engine — including out of Dia2, which is fine: the
             // upgrade is preparation for Dialogue, not part of a pass.
-            await ttsResidency.willUse(engine)
             let raw = try await workGate.withPermit(owner: .studio, operation: "prepare dialogue voice") {
-                try await self.engine.synthesize(backend: source, request: finalRequest)
+                let target = await self.speechEngine(for: source, default: self.engine)
+                if source.speechFamily == .gpu { await self.ttsResidency.willUse(target) }
+                return try await target.synthesize(backend: source, request: finalRequest)
             }
             let samples = AudioAssembler.normalizePeak(floats: raw.samples)
             let wav = WAVEncoder.encode(pcm16: PCM16.data(from: samples),
@@ -2196,9 +2220,9 @@ final class AppModel {
             let request = SynthesisRequest(
                 text: line, emotion: .neutral, instruct: instruct,
                 language: foundryLanguage == "auto" ? nil : foundryLanguage)
-            await ttsResidency.willUse(engine)
             let raw = try await workGate.withPermit(owner: .studio, operation: "design voice") {
-                try await self.engine.synthesize(backend: designBackend, request: request)
+                await self.ttsResidency.willUse(self.engine)
+                return try await self.engine.synthesize(backend: designBackend, request: request)
             }
             let samples = AudioAssembler.normalizePeak(floats: raw.samples)
             let wav = WAVEncoder.encode(pcm16: PCM16.data(from: samples), sampleRate: raw.sampleRate)
@@ -2300,9 +2324,9 @@ final class AppModel {
                                        refText: baseRefText,
                                        exaggerationOverride: expr.chatterboxExaggeration)
                 let bakeEngine = speechEngine(for: baker, default: engine)
-                if baker.speechFamily == .gpu { await ttsResidency.willUse(bakeEngine) }
                 let raw = try await workGate.withPermit(owner: .studio, operation: "bake expression") {
-                    try await bakeEngine.synthesize(backend: baker, request: request)
+                    if baker.speechFamily == .gpu { await self.ttsResidency.willUse(bakeEngine) }
+                    return try await bakeEngine.synthesize(backend: baker, request: request)
                 }
                 let samples = AudioAssembler.normalizePeak(floats: raw.samples)
                 let wav = WAVEncoder.encode(pcm16: PCM16.data(from: samples), sampleRate: raw.sampleRate)
@@ -2452,7 +2476,7 @@ final class AppModel {
               let warmBackend = neuralPrewarmBackend() else { return }
         let candidates = [serverDefaultVoice, selectedVoiceSlug ?? ""].filter { !$0.isEmpty }
         let voices = voices, neural = neuralSpeechEngine
-        neuralPrewarm = Task.detached(priority: .background) { [weak self] in
+        neuralPrewarm = Task.detached(priority: .background) { [weak self, workGate] in
             let start = Date()
             var request = SynthesisRequest(text: "Ready.", emotion: .neutral, speed: 1.0)
             var slug: String? = nil
@@ -2464,7 +2488,8 @@ final class AppModel {
                 }
             }
             do {
-                try await neural.warm(backend: warmBackend, request: request)
+                try await Self.warmNeuralSpeech(
+                    warmBackend, request: request, engine: neural, gate: workGate)
                 AppLog.prewarm.log("neural speech ready in \(String(format: "%.1f", Date().timeIntervalSince(start)), privacy: .public)s (voice \(slug ?? "none", privacy: .public))")
             } catch is CancellationError {
                 AppLog.prewarm.log("neural speech warm-up cancelled")
@@ -2472,6 +2497,14 @@ final class AppModel {
                 AppLog.prewarm.error("neural speech warm-up failed: \(String(describing: error), privacy: .public)")
             }
             await MainActor.run { self?.neuralPrewarm = nil }
+        }
+    }
+
+    nonisolated static func warmNeuralSpeech(
+        _ backend: BackendID, request: SynthesisRequest, engine: GloamEngine, gate: AppWorkGate
+    ) async throws {
+        _ = try await gate.withPermit(owner: .studio, operation: "warm neural speech") {
+            try await engine.warm(backend: backend, request: request)
         }
     }
 
