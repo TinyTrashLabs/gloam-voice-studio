@@ -37,7 +37,7 @@ final class NewsStore {
     private(set) var refreshingSourceIDs: Set<String> = []
     private(set) var storageError: String?
 
-    private let storage: NewsStorage
+    let storage: NewsStorage
     private let fetcher: any NewsFetching
     private let discovery: any NewsFeedDiscovering
     private let now: @Sendable () -> Date
@@ -265,6 +265,19 @@ final class NewsStore {
         update(&state)
         next.states[id] = state
         if state.deleted { next.stories.removeAll { $0.id == id } }
+        save(next)
+    }
+
+    func setTopicVoice(_ voice: String?, topicID: String) {
+        var next = snapshot
+        guard let index = next.topics.firstIndex(where: { $0.id == topicID }) else { return }
+        next.topics[index].voiceSlug = voice
+        save(next)
+    }
+
+    func recordBriefing(at date: Date) {
+        var next = snapshot
+        next.lastBriefing = date
         save(next)
     }
 

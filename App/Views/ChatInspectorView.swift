@@ -132,12 +132,10 @@ struct ChatInspectorView: View {
                   + "backend. Speeds are measured on this Mac; above 1× realtime "
                   + "means speech keeps up with playback (gapless).")
             voiceStateRow
-            Toggle("Render in parallel with text", isOn: $appModel.chatParallelSpeech)
+            Toggle("Use a dedicated speech engine", isOn: $appModel.chatParallelSpeech)
                 .toggleStyle(.switch).controlSize(.small)
                 .font(.caption).foregroundStyle(Brand.fgDim)
-                .help("Speech renders on a second engine while the reply streams — "
-                      + "gapless playback. Turn off to fall back to strictly "
-                      + "serialized rendering if audio ever glitches.")
+                .help("Chat uses a separate speech engine. Local model work is serialized across the app.")
         }
     }
 

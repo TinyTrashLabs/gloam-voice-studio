@@ -79,7 +79,9 @@ final class AppModel {
     func openNews() {
         guard news == nil else { return }
         do {
-            news = try NewsLaunchOptions.current.makeCoordinator()
+            let coordinator = try NewsLaunchOptions.current.makeCoordinator()
+            try coordinator.configure(using: self)
+            news = coordinator
             newsLoadError = nil
         } catch {
             newsLoadError = "Couldn’t open your News library. " + error.localizedDescription
@@ -87,6 +89,7 @@ final class AppModel {
     }
 
     let voices: VoiceLibrary
+    let audioFocus = AudioFocusCoordinator()
     /// One admission point for every memory-heavy local model call in the app.
     let workGate = AppWorkGate()
     let history: HistoryStore
@@ -1538,11 +1541,11 @@ final class AppModel {
                         interleaved: Bool = false,
                         backendOverride: BackendID? = nil,
                         engineOverride: GloamEngine? = nil,
-                        workOwner: WorkOwner = .studio) async throws -> SynthesisResult {
+                        workOwner: WorkOwner = .studio, languageOverride: String? = nil) async throws -> SynthesisResult {
         let line = try await prepareLine(
             text: text, voiceSlug: voiceSlug, emotion: emotion, expression: expression,
             designing: designing, speed: speed,
-            backendOverride: backendOverride, engineOverride: engineOverride)
+            backendOverride: backendOverride, engineOverride: engineOverride, languageOverride: languageOverride)
         let backend = line.backend, engine = line.engine, request = line.request
         let resolvedVoice = line.resolvedVoice
         // Must precede queuing work on `engine` (see TTSResidencyPolicy's
@@ -1615,7 +1618,8 @@ final class AppModel {
     private func prepareLine(text: String, voiceSlug: String?, emotion: Emotion,
                              expression: String?, designing: Bool, speed: Float,
                              backendOverride: BackendID?,
-                             engineOverride: GloamEngine?) async throws -> PreparedLine {
+                             engineOverride: GloamEngine?,
+                             languageOverride: String? = nil) async throws -> PreparedLine {
         let backend = backendOverride ?? self.backend
         let engine = speechEngine(for: backend, default: engineOverride ?? self.engine)
         guard downloads.state(for: backend) == .ready else {
@@ -1684,6 +1688,7 @@ final class AppModel {
         // The line's language: the Language control, or on Auto the text's own
         // (a confident guess on 3+ words). It picks the take below and, on Auto,
         // tells Qwen a non-English line's language.
+        let language = languageOverride ?? self.language
         let lineLanguage = LineLanguage.of(text, picker: language)
         // How this voice renders on this backend: baked style tensors in the
         // pack, or the name of a preset the engine already ships. The chosen
@@ -2551,6 +2556,8 @@ final class AppModel {
     /// models. Both the GUI termination handshake and headless signals use
     /// this path so process teardown never races an in-flight Metal command.
     func shutdownForExit() async {
+        news?.maker?.shutdown()
+        news?.player?.unload()
         chat.stop()
         neuralPrewarm?.cancel()
         await server?.stop()

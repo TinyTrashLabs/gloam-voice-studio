@@ -3,7 +3,7 @@ import SwiftUI
 
 struct NewsHomeView: View {
     @Bindable var news: NewsCoordinator
-    @Environment(AppModel.self) private var model
+    @State private var minutes = 2
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -15,17 +15,32 @@ struct NewsHomeView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Label("Your briefing", systemImage: "waveform").font(.headline)
                 Text("\(news.newCount) new stories").font(.title2.bold())
-                if news.fixture != nil || model.downloads.state(for: model.chatLLM) != .ready {
+                if !news.summariesAvailable {
                     Text("Headlines only. Summaries need a local chat model.").foregroundStyle(.secondary)
+                }
+                HStack {
+                    Picker("Minutes", selection: $minutes) {
+                        ForEach([2, 5, 10], id: \.self) { value in Text("\(value) minutes").tag(value) }
+                    }
+                    .fixedSize().accessibilityIdentifier("news-briefing-length")
+                    Button("Make briefing") { news.makeBriefing(seconds: minutes * 60) }
+                        .buttonStyle(.borderedProminent).accessibilityIdentifier("news-make-briefing")
+                    Button(news.mainVoice?.name ?? "Choose voices") { news.show(.voices) }
+                        .accessibilityIdentifier("news-briefing-voices")
                 }
             }
             .padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(Brand.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-            if news.fixture == .making {
-                Button("Making · Space briefing") { news.show(.making) }
+            if news.maker?.jobs.contains(where: { job in
+                switch job.state {
+                case .queued, .fetching, .summarizing, .rendering: true
+                default: false
+                }
+            }) == true {
+                Button("Making episodes") { news.show(.making) }
             }
-            if !news.heardEpisodes.isEmpty {
-                Button("Ready to play · Space briefing") { news.show(.heard) }
+            if let episode = news.heard?.episodes.first {
+                Button("Ready to play · " + episode.title) { news.playEpisode(episode) }
             }
             if news.sidebarSites.contains(where: { $0.lastError == NewsStore.offlineMessage }) {
                 Label(NewsStore.offlineMessage, systemImage: "wifi.slash")
@@ -88,6 +103,10 @@ struct StoryList: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("news-story-" + story.id)
+                .accessibilityAction(named: Text("Mark as read")) {
+                    news.store.updateStoryState(id: story.id) { $0.heard = true; $0.heardAt = news.now }
+                }
+                .accessibilityAction(named: Text("Read story details")) { news.show(.story(story.id)) }
                 Divider()
             }
         }

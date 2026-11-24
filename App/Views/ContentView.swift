@@ -39,6 +39,17 @@ struct ContentView: View {
             model.openNews()
             if let store = model.news?.store, store.needsRefresh() { await store.refreshAll() }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let news = model.news, let player = news.player {
+                NewsMiniPlayer(news: news, player: player)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { model.news?.showsPlayer ?? false },
+            set: { model.news?.showsPlayer = $0 }
+        )) {
+            if let player = model.news?.player { NewsPlayerView(player: player) }
+        }
         .sheet(isPresented: .constant(section != .news && !model.didAcceptCloneConsent)) {
             ConsentSheet()
         }

@@ -23,6 +23,7 @@ final class NewsPlayer: NSObject, AVAudioPlayerDelegate, AudioFocusClient {
     @ObservationIgnored private let focus: AudioFocusCoordinator
     @ObservationIgnored private let heard: HeardStore
     @ObservationIgnored private let systemMedia: Bool
+    @ObservationIgnored var didFinishEpisode: ((HeardEpisode) -> Void)?
     @ObservationIgnored private var token: AudioFocusToken?
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var reader: ProgressiveEpisodeReader?
@@ -265,7 +266,10 @@ final class NewsPlayer: NSObject, AVAudioPlayerDelegate, AudioFocusClient {
     private func completePlayback() {
         position = duration
         pause()
-        if reader == nil, let episode { try? heard.markPlayed(episode.id) }
+        if reader == nil, let episode {
+            try? heard.markPlayed(episode.id)
+            didFinishEpisode?(episode)
+        }
     }
 
     private func setError(_ error: Error) {

@@ -10,7 +10,7 @@ public struct NewsJob: Codable, Equatable, Identifiable, Sendable {
     }
 
     public enum Request: Codable, Equatable, Sendable {
-        case story(storyID: String, length: StoryLength, voiceID: String)
+        case story(storyID: String, length: StoryLength, voiceID: String, language: String? = nil)
         case briefing(seconds: Int, plan: BriefingPlan)
     }
 

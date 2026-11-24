@@ -10,6 +10,7 @@ struct NewsEpisodeChapter: Codable, Equatable, Sendable, Identifiable {
     var sourceID: String? = nil
     var startFrame: Int64 = 0
     var frameCount: Int64 = 0
+    var contentLabel: String? = nil
 }
 
 struct CommittedEpisodeState: Codable, Equatable, Sendable {

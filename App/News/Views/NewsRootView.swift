@@ -40,6 +40,13 @@ struct NewsRootView: View {
             .padding()
             Divider()
             if let error = news.store.storageError { Text(error).foregroundStyle(.orange).padding(.top, 8) }
+            if let error = news.actionError {
+                HStack {
+                    Text(error).foregroundStyle(.orange)
+                    Button("Dismiss") { news.actionError = nil }
+                }
+                .padding(.horizontal)
+            }
             ScrollView {
                 destination
                     .frame(maxWidth: 900, alignment: .leading)
@@ -80,26 +87,14 @@ struct NewsRootView: View {
                 Button("Topics & sites") { news.show(.topics) }.accessibilityIdentifier("news-topics")
                 Button("Add a site…") { news.sheet = .add("") }.accessibilityIdentifier("news-more-add-site")
                 Button("Paste a link…") { news.sheet = .paste("") }.accessibilityIdentifier("news-paste-link")
+                Button("Who reads") { news.show(.voices) }.accessibilityIdentifier("news-who-reads")
+                Button("News settings") { news.show(.settings) }.accessibilityIdentifier("news-settings")
             }
         case .search: search
-        case .making:
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Making").font(.largeTitle.bold())
-                if news.fixture == .making {
-                    Label("Space briefing · Queued", systemImage: "clock")
-                } else { Text("No episodes in the queue.").foregroundStyle(.secondary) }
-            }
-            .accessibilityIdentifier("news-making")
-        case .heard:
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Heard").font(.largeTitle.bold())
-                if news.heardEpisodes.isEmpty { Text("No finished episodes yet.").foregroundStyle(.secondary) }
-                ForEach(news.heardEpisodes, id: \.id) { episode in
-                    Label(episode.title, systemImage: "headphones")
-                    if let outlet = episode.outlet { Text(outlet).foregroundStyle(.secondary) }
-                }
-            }
-            .accessibilityIdentifier("news-heard")
+        case .making: MakingView(news: news)
+        case .heard: HeardView(news: news)
+        case .voices: WhoReadsView(news: news)
+        case .settings: NewsSettingsView()
         }
     }
 
@@ -148,7 +143,11 @@ struct NewsRootView: View {
             }
             ForEach(results.episodes) { hit in
                 if let episode = news.heardEpisodes.first(where: { $0.id == hit.id }) {
-                    Button(episode.title) { news.show(.heard) }.accessibilityIdentifier("news-search-heard")
+                    Button(episode.title) {
+                        if let saved = news.heard?.episodes.first(where: { $0.id == hit.id }) {
+                            news.playEpisode(saved)
+                        } else { news.show(.heard) }
+                    }.accessibilityIdentifier("news-search-heard")
                 }
             }
             if !news.query.isEmpty && results.isEmpty { Text("No matches.").foregroundStyle(.secondary) }

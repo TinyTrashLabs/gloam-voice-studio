@@ -70,7 +70,7 @@ public struct NewsSource: Codable, Hashable, Identifiable, Sendable {
         !isLinks && (playerOnlyByTerms || Self.isNPR(site) || Self.isNPR(feed))
     }
 
-    static func isNPR(_ url: URL) -> Bool {
+    public static func isNPR(_ url: URL) -> Bool {
         guard var host = url.host?.lowercased() else { return false }
         // A terminal dot denotes the DNS root, not a different publisher.
         if host.hasSuffix(".") { host.removeLast() }
@@ -286,6 +286,7 @@ public struct NewsStoryState: Codable, Hashable, Identifiable, Sendable {
     public var deleted: Bool
     public var voice: String?
     public var language: String?
+    public var storyLength: NewsJob.StoryLength?
     /// A story that plays in its original publisher's player.
     public var radio: Bool
     public var radioDuration: String?
@@ -305,7 +306,8 @@ public struct NewsStoryState: Codable, Hashable, Identifiable, Sendable {
         radio: Bool = false,
         radioDuration: String? = nil,
         radioEmbed: URL? = nil,
-        radioChecked: Bool = false
+        radioChecked: Bool = false,
+        storyLength: NewsJob.StoryLength? = nil
     ) {
         self.id = id
         self.heard = heard
@@ -319,6 +321,7 @@ public struct NewsStoryState: Codable, Hashable, Identifiable, Sendable {
         self.radioDuration = radioDuration
         self.radioEmbed = radioEmbed
         self.radioChecked = radioChecked
+        self.storyLength = storyLength
     }
 
     public init(from decoder: Decoder) throws {
@@ -335,7 +338,8 @@ public struct NewsStoryState: Codable, Hashable, Identifiable, Sendable {
             radio: try fields.decodeIfPresent(Bool.self, forKey: .radio) ?? false,
             radioDuration: try fields.decodeIfPresent(String.self, forKey: .radioDuration),
             radioEmbed: try fields.decodeWebURLIfPresent(forKey: .radioEmbed),
-            radioChecked: try fields.decodeIfPresent(Bool.self, forKey: .radioChecked) ?? false
+            radioChecked: try fields.decodeIfPresent(Bool.self, forKey: .radioChecked) ?? false,
+            storyLength: try fields.decodeIfPresent(NewsJob.StoryLength.self, forKey: .storyLength)
         )
     }
 }

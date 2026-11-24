@@ -23,7 +23,6 @@ public final class ReadabilityArticleReader: ArticleReading {
 
     private var webView: WKWebView?
     private var loader: PageLoader?
-
     public init() {}
 
     public func read(_ url: URL) async throws -> Article {
@@ -47,7 +46,28 @@ public final class ReadabilityArticleReader: ArticleReading {
         defer { webView = nil; loader = nil }
 
         try await pageLoader.load(url, in: view, timeout: navigationTimeout)
-        let extracted = try await extract(from: view)
+        return try await article(from: view, url: view.url ?? url)
+    }
+
+    /// Extracts already downloaded HTML in a detached document. The web view
+    /// loads only a trusted blank page. Publisher markup stays in an inert
+    /// template until it is copied into a document with no browsing context.
+    public func readDownloadedHTML(_ html: String, url: URL) async throws -> Article {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        let pageLoader = PageLoader()
+        view.navigationDelegate = pageLoader
+        try await pageLoader.load(in: view, timeout: navigationTimeout) {
+            view.loadHTMLString("""
+                <!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">
+                """, baseURL: nil)
+        }
+        return try await article(from: view, url: url, downloadedHTML: html)
+    }
+
+    private func article(from view: WKWebView, url: URL, downloadedHTML: String? = nil) async throws -> Article {
+        let extracted = try await extract(from: view, downloadedHTML: downloadedHTML)
         guard !extracted.text.isEmpty else { throw ArticleError.notAnArticle }
         return Article(title: extracted.title.isEmpty ? url.host() ?? "Untitled"
                                                       : extracted.title,
@@ -66,15 +86,16 @@ public final class ReadabilityArticleReader: ArticleReading {
         var text = ""
     }
 
-    private func extract(from view: WKWebView) async throws -> Extracted {
+    private func extract(from view: WKWebView, downloadedHTML: String?) async throws -> Extracted {
         let script = try Self.extractionScript()
+        let arguments = downloadedHTML.map { ["downloadedHTML": $0] } ?? [:]
         let gate = ResumeOnce<Extracted>()
         return try await withCheckedThrowingContinuation { continuation in
             gate.attach(continuation)
             Task { @MainActor in
                 do {
                     let raw = try await view.callAsyncJavaScript(
-                        script, arguments: [:], contentWorld: .defaultClient)
+                        script, arguments: arguments, contentWorld: .defaultClient)
                     guard let dictionary = raw as? [String: Any] else {
                         gate.fail(ArticleError.notAnArticle); return
                     }
@@ -108,7 +129,17 @@ public final class ReadabilityArticleReader: ArticleReading {
 
         try {
           // Readability mutates the document it is handed, so it gets a copy.
-          const parsed = new Readability(document.cloneNode(true)).parse();
+          let source;
+          if (typeof downloadedHTML === "string") {
+            const template = document.createElement("template");
+            template.innerHTML = downloadedHTML;
+            source = document.implementation.createHTMLDocument(
+              template.content.querySelector("title")?.textContent || "");
+            source.body.append(template.content);
+          } else {
+            source = document.cloneNode(true);
+          }
+          const parsed = new Readability(source).parse();
           if (!parsed) { return { title: "", byline: "", siteName: "", text: "" }; }
           return {
             title: parsed.title || "",
@@ -149,16 +180,22 @@ private final class ResumeOnce<Value: Sendable> {
 private final class PageLoader: NSObject, WKNavigationDelegate {
     private let gate = ResumeOnce<Bool>()
     private var timeout: Task<Void, Never>?
-
     func load(_ url: URL, in view: WKWebView, timeout seconds: Double) async throws {
+        try await load(in: view, timeout: seconds) {
+            view.load(URLRequest(url: url, timeoutInterval: seconds))
+        }
+    }
+
+    func load(in view: WKWebView, timeout seconds: Double, start: () -> Void) async throws {
         _ = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
             gate.attach(continuation)
             timeout = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                do { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+                catch { return }
                 view.stopLoading()
                 gate.fail(ArticleError.timedOut(stage: "load"))
             }
-            view.load(URLRequest(url: url, timeoutInterval: seconds))
+            start()
         }
     }
 
