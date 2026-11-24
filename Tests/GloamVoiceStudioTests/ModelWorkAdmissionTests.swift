@@ -64,7 +64,9 @@ final class ModelWorkAdmissionTests: XCTestCase {
         let observation = AdmissionObservation()
         let engine = GloamEngine(
             provider: AdmissionSpeechProvider(gate: gate, observation: observation))
-        let request = SynthesisRequest(text: "Ready.", emotion: .neutral, speed: 1)
+        let request = SynthesisRequest(
+            text: "Ready.", refAudioPath: "/fixture/reference.wav", refText: "Reference.",
+            emotion: .neutral, speed: 1)
 
         try await AppModel.warmNeuralSpeech(
             .qwen06BANE, request: request, engine: engine, gate: gate)
