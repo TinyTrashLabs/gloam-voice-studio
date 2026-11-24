@@ -110,6 +110,7 @@ final class ChatController {
     init(app: AppModel, store: ChatStore) {
         self.app = app
         self.store = store
+        speech.audioFocus = app.audioFocus
         if let data = UserDefaults.standard.data(forKey: "chatSampling"),
            let decoded = try? JSONDecoder().decode(ChatSamplingSettings.self, from: data) {
             sampling = decoded

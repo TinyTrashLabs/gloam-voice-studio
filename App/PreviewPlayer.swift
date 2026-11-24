@@ -3,44 +3,50 @@ import Foundation
 
 @MainActor
 @Observable
-final class PreviewPlayer: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
+final class PreviewPlayer: NSObject, AVAudioPlayerDelegate, AudioFocusClient, @unchecked Sendable {
+    private weak var focus: AudioFocusCoordinator?
+    private var focusToken: AudioFocusToken?
     private(set) var playingID: String?
     private var player: AVAudioPlayer?
     private(set) var loadedID: String?
     private var loadedData: Data?
     private var positionRevision = 0
 
-    func toggle(id: String, data: Data) {
+    func toggle(id: String, data: Data, focus: AudioFocusCoordinator? = nil) {
         if playingID == id { stop(); return }
         stop()
         guard let p = try? AVAudioPlayer(data: data) else { return }
         loadedID = id
         p.delegate = self
+        takeFocus(focus)
         guard p.play() else { stop(); return }
         player = p
         playingID = id
     }
 
-    func toggle(id: String, url: URL) {
+    func toggle(id: String, url: URL, focus: AudioFocusCoordinator? = nil) {
         if playingID == id { stop(); return }
         stop()
         guard let p = try? AVAudioPlayer(contentsOf: url) else { return }
         loadedID = id
         p.delegate = self
+        takeFocus(focus)
         guard p.play() else { stop(); return }
         player = p
         playingID = id
     }
 
     /// Pauses and resumes a take, preserving a position chosen before playback.
-    func togglePlayback(id: String, data: Data) {
+    func togglePlayback(id: String, data: Data, focus: AudioFocusCoordinator? = nil) {
         guard load(id: id, data: data), let player else { return }
         if playingID == id {
             player.pause()
             playingID = nil
+            releaseFocus()
         } else {
             if player.currentTime >= player.duration { player.currentTime = 0 }
-            if player.play() { playingID = id }
+            takeFocus(focus)
+            if player.play() { playingID = id } else { releaseFocus() }
         }
     }
 
@@ -74,11 +80,29 @@ final class PreviewPlayer: NSObject, AVAudioPlayerDelegate, @unchecked Sendable 
     }
 
     func stop() {
+        releaseFocus()
         player?.stop()
         player = nil
         playingID = nil
         loadedID = nil
         loadedData = nil
+    }
+
+    func loseAudioFocus() {
+        player?.pause()
+        playingID = nil
+        releaseFocus()
+    }
+
+    private func takeFocus(_ coordinator: AudioFocusCoordinator?) {
+        releaseFocus()
+        focus = coordinator
+        focusToken = coordinator?.acquire(client: self)
+    }
+
+    private func releaseFocus() {
+        if let focusToken { focus?.release(token: focusToken) }
+        focusToken = nil
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -87,6 +111,7 @@ final class PreviewPlayer: NSObject, AVAudioPlayerDelegate, @unchecked Sendable 
             guard let self, let current = self.player,
                   ObjectIdentifier(current) == identity, !current.isPlaying else { return }
             self.playingID = nil
+            self.releaseFocus()
             current.currentTime = 0
             self.positionRevision &+= 1
         }

@@ -300,6 +300,7 @@ private struct LabGroupCard: View {
 /// readout, a "◆ Mark" button that pins the playhead with a note, the marks
 /// listed below (click to seek+play, × to delete), and a whole-clip comment.
 private struct LabClipRow: View {
+    @Environment(AppModel.self) private var model
     let clip: LabClip
     @State private var player = LabClipPlayer()
     @State private var markNote = ""
@@ -365,7 +366,7 @@ private struct LabClipRow: View {
     private var transportRow: some View {
         HStack(spacing: 10) {
             Button {
-                player.togglePlay()
+                player.togglePlay(focus: model.audioFocus)
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .frame(width: 16)
@@ -425,7 +426,7 @@ private struct LabClipRow: View {
                 HStack(spacing: 6) {
                     // Click a mark to jump there and play from it.
                     Button {
-                        player.play(from: mark.t)
+                        player.play(from: mark.t, focus: model.audioFocus)
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "diamond.fill").font(.system(size: 7))
@@ -549,7 +550,9 @@ private struct LabWaveformStatic: View {
 /// but per-row and with a ~10 Hz ticker so the scrubber and time readout track
 /// the playhead while it plays. One instance lives as `@State` in each clip row.
 @MainActor @Observable
-final class LabClipPlayer: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
+final class LabClipPlayer: NSObject, AVAudioPlayerDelegate, AudioFocusClient, @unchecked Sendable {
+    private weak var focus: AudioFocusCoordinator?
+    private var focusToken: AudioFocusToken?
     private(set) var isPlaying = false
     var currentTime: Double = 0
     private(set) var duration: Double = 0
@@ -572,15 +575,13 @@ final class LabClipPlayer: NSObject, AVAudioPlayerDelegate, @unchecked Sendable 
         currentTime = 0
     }
 
-    func togglePlay() {
+    func togglePlay(focus: AudioFocusCoordinator? = nil) {
         guard let player else { return }
         if isPlaying {
-            player.pause()
-            isPlaying = false
-            stopTicker()
+            loseAudioFocus()
         } else {
             if player.currentTime >= player.duration { player.currentTime = 0; currentTime = 0 }
-            if player.play() { isPlaying = true; startTicker() }
+            beginPlayback(player, focus: focus)
         }
     }
 
@@ -593,13 +594,14 @@ final class LabClipPlayer: NSObject, AVAudioPlayerDelegate, @unchecked Sendable 
     }
 
     /// Jump to a mark and start playing from it.
-    func play(from t: Double) {
+    func play(from t: Double, focus: AudioFocusCoordinator? = nil) {
         guard let player else { return }
         seek(to: t)
-        if !player.isPlaying, player.play() { isPlaying = true; startTicker() }
+        if !player.isPlaying { beginPlayback(player, focus: focus) }
     }
 
     func stop() {
+        releaseFocus()
         player?.stop()
         player = nil
         loadedURL = nil
@@ -607,6 +609,26 @@ final class LabClipPlayer: NSObject, AVAudioPlayerDelegate, @unchecked Sendable 
         duration = 0
         currentTime = 0
         stopTicker()
+    }
+
+    func loseAudioFocus() {
+        player?.pause()
+        isPlaying = false
+        stopTicker()
+        releaseFocus()
+    }
+
+    private func beginPlayback(_ player: AVAudioPlayer, focus: AudioFocusCoordinator?) {
+        self.focus = focus
+        focusToken = focus?.acquire(client: self)
+        guard player.play() else { releaseFocus(); return }
+        isPlaying = true
+        startTicker()
+    }
+
+    private func releaseFocus() {
+        if let focusToken { focus?.release(token: focusToken) }
+        focusToken = nil
     }
 
     private func startTicker() {
@@ -627,9 +649,12 @@ final class LabClipPlayer: NSObject, AVAudioPlayerDelegate, @unchecked Sendable 
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let identity = ObjectIdentifier(player)
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, let current = self.player,
+                  ObjectIdentifier(current) == identity, !current.isPlaying else { return }
             self.isPlaying = false
+            self.releaseFocus()
             self.currentTime = 0
             self.stopTicker()
         }
