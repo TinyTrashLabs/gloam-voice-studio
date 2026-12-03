@@ -1,8 +1,10 @@
 # The `.gvoice` pack format
 
 **This document is the source of truth for `.gvoice`.** The Swift
-implementation (`Sources/StudioKit/GVoice.swift`) conforms to it. When they
-disagree, this document wins; when this document is wrong, fix it here first.
+implementation (`Sources/GVoiceKit/`, chiefly `GVoice.swift`) conforms to it,
+and is the only one: the macOS app and the iOS app both consume that target
+rather than each keeping a copy. When they disagree, this document wins; when
+this document is wrong, fix it here first.
 
 `gloam-voice-engine`'s `voices.py` does NOT implement this format — it reads
 and writes a flat zip of `meta.json` + `ref.wav` with no manifest, no
@@ -20,13 +22,15 @@ A `.gvoice` file is a zip holding **one voice identity**, its **source
 material**, and **per-engine renditions** derived from that material. The zip
 MAY use deflate or store compression; readers MUST accept either.
 
-The current version is `gvoice: 2` and there are no packs in the wild —
-nothing below describes a migration, only how the format is meant to evolve
-once that stops being true. Version 2 changed one thing: an engine's variant
-now maps to a LIST of member paths rather than a single one. Under version 1 a
-rendition needing more than one file (audio plus its transcript, say) wrote
-every file into the zip but could name only the last of them in the manifest,
-so import silently dropped the rest.
+The current version is `gvoice: 2`. Packs now ship inside the apps (the iOS
+app bundles starter voices as `.gvoice` files), so changes follow Versioning
+below. Version 2 changed one thing: an engine's variant now maps to a LIST of
+member paths rather than a single one. Under version 1 a rendition needing
+more than one file (audio plus its transcript, say) wrote every file into the
+zip but could name only the last of them in the manifest, so import silently
+dropped the rest. No version 1 pack was ever distributed, so there is no
+migration: the reference implementation rejects one with a "rebuild it" error
+(see the `gvoice` field below).
 
 ---
 
@@ -38,7 +42,7 @@ backends vary in what they need:
 | Backend | `voiceClone` | `instruct` | Preset speakers | What a pack must carry |
 | --- | --- | --- | --- | --- |
 | `qwen3-0.6b` | optional | none | — | `source/` audio + transcript (optionally its prepared voice, `engines/qwen3-0.6b/`) |
-| `qwen3-1.7b` | optional | none | — | `source/` audio + transcript |
+| `qwen3-1.7b` | optional | none | — | `source/` audio + transcript (optionally its prepared voice, `engines/qwen3-1.7b/`) |
 | `qwen3-design` | **none** | **required** | — | an `instruct` string — the description *is* the voice |
 | `qwen3-custom` | **none** | optional | 9 (`qwenPresetSpeakers`) | a `speaker` id + optional `instruct` |
 | `chatterbox` | **required** | none | — | `source/` audio |
@@ -47,8 +51,14 @@ backends vary in what they need:
 | `breeze-tts-2` | optional | optional | — | `source/` audio + transcript (an `instruct` may accompany it, or stand alone to design a voice) |
 | `kokoro` | **none** | none | `kokoroVoices` | a `speaker` id |
 | `lux-tts` | **required** | none | — | `source/` audio, plus a stored `lux-tts` section when the master runs long |
+| `pocket-tts` | **required** | none | — | `source/` audio, plus a stored `pocket-tts` section when the master runs long |
 | `dia2` | optional | none | — | Word-aligned reference audio; may carry a dedicated `dia2` clip |
 | `supertonic` | **none** | none | F1–F5 / M1–M5 (`supertonicVoices`) | `style.json` — `style_ttl` + `style_dp` |
+
+A pack's engine id names the model family, not the runtime that serves it. The
+Neural Engine builds (`qwen3-0.6b-ane`, `qwen3-1.7b-ane`) read and write the
+`qwen3-0.6b` / `qwen3-1.7b` folders; `qwen3-0.6b-mobile` clones from `source/`.
+No pack carries an engine id with an `-ane` or `-mobile` suffix.
 
 `supertonic` is one backend, not two — there is no separate `supertonic-2`/
 `supertonic-3` `BackendID`. If a future SuperTonic generation needs a
@@ -82,6 +92,13 @@ billie-frost.gvoice          (zip)
     │   ├── ref_codes.npy    int32 (1, 16, T) speech-tokenizer codes
     │   ├── spk_embed.npy    float32 (1024,) x-vector speaker embedding
     │   └── voice.json       { "refCodes": …, "spkEmbedding": …, "text": …, "derivedFrom": { … } }
+    ├── qwen3-1.7b/          optional — the same prepared voice for the 1.7B Base (2048-float embedding)
+    │   ├── ref_codes.npy
+    │   ├── spk_embed.npy    float32 (2048,)
+    │   └── voice.json
+    ├── dia2/
+    │   ├── ref.wav          optional — a clean excerpt for dialogue conditioning
+    │   └── alignment.json   word timings of that clip
     ├── supertonic/
     │   ├── style.json
     │   ├── style-hype.json
@@ -95,8 +112,11 @@ billie-frost.gvoice          (zip)
     ├── kokoro/
     │   └── voice.json       { "speaker": "af_heart" }
     └── elevenlabs/
-        └── voice.json       { "voiceId": "…" }
+        └── voice.json       { "voiceId": "…" }   (a library may hold it; never exported)
 ```
+
+A library MAY hold `elevenlabs`, `kokoro` and `qwen3-design` renditions, but
+exporters do not always write them — see "Exporting".
 
 `chatterbox`, `chatterbox-turbo`, `fish-s2-pro`, `breeze-tts-2` and the Qwen Base models need
 no `engines/` directory to render — they consume `source/` audio directly, so a reader
@@ -184,7 +204,11 @@ Transcript text lives inline in the manifest (`source.<key>.text`), not as a
 sibling file — there is no `transcript.txt` member. (An earlier draft of this
 doc showed one; it was never implemented and this is the correction.)
 
-### The `qwen3-0.6b` prepared voice
+### The Qwen prepared voice (`qwen3-0.6b`, `qwen3-1.7b`)
+
+The rest of this section is written for `engines/qwen3-0.6b/`. The 1.7B Base
+has the same folder, files, checks and rules at `engines/qwen3-1.7b/`; only the
+speaker embedding differs (see "Scope" below).
 
 Qwen3-TTS clones from a reference clip, but the model never sees the clip:
 it sees the clip's speech-tokenizer **codes** and an x-vector **speaker
@@ -216,9 +240,14 @@ engines/qwen3-0.6b/
 ```
 
 - **`ref_codes.npy`** is the 12 Hz speech tokenizer's output: 16 codebooks by
-  `T` frames (`T` is at most 250 on a 20 s encoder). Every code
-  is in `0..<2048`. `.npy` format 1.0, little-endian, C order, no pickling.
-- **`spk_embed.npy`** is the 1024-float x-vector. Every value is finite.
+  `T` frames (a reader accepts `1 <= T <= 256`; a 20 s encoder emits at most
+  250). Every code is in `0..<2048`. `.npy` format 1.0, little-endian, C order,
+  no pickling.
+- **`spk_embed.npy`** is the x-vector: 1024 floats for `qwen3-0.6b`, 2048 for
+  `qwen3-1.7b`. Every value is finite.
+- Readers SHOULD bound sizes before parsing, as the members are
+  attacker-controlled: the Swift reader rejects a `voice.json` over 64 KiB and
+  an `.npy` over 256 KiB.
 - **`text`** is REQUIRED: the exact transcript of the audio the codes encode.
   For a window, that is the transcript of the WINDOW, as for `lux-tts`.
 - **`derivedFrom.audio`** is the pack-relative path of the audio file that was
@@ -235,7 +264,8 @@ engines/qwen3-0.6b/
   bumped whenever a change (mel front end, tail rule, encoder) could alter the
   output; `prepVersion` is only meaningful under its `by`. **`mel`** names the
   mel front end (`upstream`: the reference implementation's log-mel).
-- The paths in `voice.json` MUST stay inside `engines/qwen3-0.6b/`, and a
+- The paths in `voice.json` MUST stay inside the engine's own folder
+  (`engines/qwen3-0.6b/` or `engines/qwen3-1.7b/`), and a
   reader MUST resolve them only there. For a non-`base` variant the file names
   carry the variant suffix like every other member (`ref_codes-hype.npy`,
   `voice-hype.json`) and `voice.json` names those. The manifest lists all three
@@ -268,24 +298,26 @@ itself (the folder is a cache of `source/`, never the voice itself). A reader th
 it. A reader that verifies the folder MAY seed its own prep cache from it. A
 folder that is malformed is skipped, not fatal (Rule 1).
 
-**Scope: 0.6B Base only.** The codes come from the 12 Hz tokenizer shared by the
-Qwen3-TTS 12 Hz models, but the speaker embedding is the 0.6B Base model's
-1024-float x-vector; the 1.7B Base's is a different size, so its voice is not
-interchangeable. The folder is therefore scoped to `qwen3-0.6b` and a
-`qwen3-1.7b` reader MUST NOT consume it (it would use a wrong-size embedding).
-A prepared 1.7B voice, if wanted, is a separate `engines/qwen3-1.7b/` folder
-under the same rules. Nothing here is verified for the 1.7B tokenizer path, so
-this document makes no claim that the codes alone are reusable there.
+**Scope: one folder per model size.** Both sizes share the 12 Hz speech
+tokenizer, so the codes have the same shape. The speaker encoders differ: the
+0.6B Base's x-vector is 1024 floats, the 1.7B Base's 2048, so a voice prepared
+for one is not interchangeable with the other. Each size therefore keeps its
+own folder under the same rules, and a reader MUST consume only the folder for
+the model it runs: a `qwen3-1.7b` reader MUST NOT read `engines/qwen3-0.6b/`
+(wrong-size embedding), nor the reverse. Neither folder is the other's
+fallback; a reader without its own folder prepares the voice from `source/`.
+This document makes no claim that codes alone are reusable across sizes.
 
 **Not in the pack.** The decoder's KV warm-up state for a voice depends on the
 device and runtime and is rebuilt locally on first use; it is NOT part of this
 folder and MUST NOT be added to it.
 
-**Why no version bump.** This is a new engine id with an optional folder: per
+**Why no version bump.** These are new engine ids with an optional folder: per
 Versioning, "a new engine id … anything an old reader can safely ignore per
 Rule 1 — MUST ship without bumping `gvoice`". An old reader sees an unknown
 `engines` entry (or, for `qwen3-0.6b`, an engine it serves from `source/`
-alone), skips it, and still gets the whole voice. `gvoice` stays `2`.
+alone), skips it, and still gets the whole voice. `engines/qwen3-1.7b/`
+is the same case. `gvoice` stays `2`.
 
 ### The `dia2` conditioning reference
 
@@ -386,6 +418,24 @@ that exists:
 A reader that ignores `style` still lists every take as a variant, which is a valid reading, so
 adding it did NOT bump `gvoice` (added 2026-10-05).
 
+### The persona
+
+`persona` is the voice's character, written once and read by whichever app
+hosts the voice: the radio app as a host, the party app as a DJ, Studio as a
+chat character.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `systemPrompt` | yes | Who the voice is, written for an LLM. |
+| `greeting` | no | What the character says first. |
+| `tagline` | no | One line under the name. |
+| `catchphrases` | no | Short lines the character says now and then. |
+| `color` | no | Signature colour, `#RRGGBB`. |
+| `language` | no | BCP-47 language the character speaks. Absent means automatic: the listener's language when the voice speaks it, else the pack's `language`. |
+
+A voice without a persona gets the app's default character for its name. Persona belongs to the voice: it is not per-variant, and import
+applies it to the base. Adding it did not bump `gvoice`.
+
 ### Variant member names
 
 Inside a pack, a variant's engine files carry the variant key before the
@@ -456,7 +506,7 @@ key. The canonical member is `avatar.png` at the pack root.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `gvoice` | yes | Format version. Currently `1`. Readers MUST reject a `gvoice` value higher than the newest version they implement (forward incompatibility); they MUST NOT reject a lower one merely for being lower (see Versioning below). A value below `1` is simply malformed. |
+| `gvoice` | yes | Format version. Currently `2`. Readers MUST reject a `gvoice` value higher than the newest version they implement (forward incompatibility); they MUST NOT reject a lower one merely for being lower, but MAY reject one whose shape they cannot decode (see Versioning below). A value below `1` is simply malformed. The Swift reference implementation reads exactly version 2: it rejects `1` with a "rebuild it" message, since version 1's `engines` shape does not decode and no such pack was ever distributed. |
 | `name` | yes | Human-readable display name. The only truly required payload. |
 | `slug` | no | The producing library's own slug for the voice. Informational only — see "What import does NOT preserve" below; a reader MUST NOT rely on it as a stable cross-library identifier. |
 | `createdAt` | no | RFC 3339 UTC, from the producing library. Informational only, same caveat as `slug`. |
@@ -465,9 +515,9 @@ key. The canonical member is `avatar.png` at the pack root.
 | `pace` | no | Delivery pace, `1.0` = the reference's own pace. Absent means `1.0`. A property of the VOICE: a slow, deliberate reference needs ~1.7 to sound like radio while a brisk one is right at 1.0, so no single app-wide setting serves both. A reader that ignores it renders at the reference's own pace, which is always a valid reading. |
 | `gain` | no | Per-voice loudness trim in **dB**, applied to rendered OUTPUT. Absent means 0 — the voice sits exactly where the reference loudness standard put it. Readers MUST clamp to ±12 dB and MUST treat a non-finite value as absent. Exists because the standard makes every reference MEASURE the same (−17.0 LUFS, K-weighted) but cannot settle how a voice SITS in a mix: two references at an identical level still differ by timbre and delivery. It belongs to the voice rather than the listener for the same reason `pace` does — so a recipient hears it at the level its maker chose instead of re-dialling it. Applied to output, never baked into `ref.wav`: baking would move the asset off the standard, so the next measurement would "correct" it straight back. A reader that ignores this key gets the standard's level, which is a valid reading, so adding it does NOT bump `gvoice`. |
 | `notes` | no | Free-form human description of the voice — what it sounds like, where it came from. A property of the VOICE, so it travels with the pack rather than living in whichever app happens to display it. Readers that ignore it lose nothing renderable, so adding it does NOT bump `gvoice`. |
-| `persona` | no | The voice's character, generic: `{ systemPrompt, greeting?, tagline?, catchphrases?, color? }`. `systemPrompt` describes who the voice is for an LLM; `color` is `#RRGGBB`. Apps interpret it in their own terms — the radio app as a host, the party app as a DJ, Studio as a chat character — together with `name`, `avatar` and `language`. A voice without one gets the app's default character for its name. Added 2026-10-04 (it was previously kept local to each library); readers that ignore it lose nothing renderable, so it did NOT bump `gvoice`. |
+| `persona` | no | The voice's character, generic: `{ systemPrompt, greeting?, tagline?, catchphrases?, color?, language? }` — see "The persona" above. Apps interpret it in their own terms, together with `name`, `avatar` and `language`. A voice without one gets the app's default character for its name. Added 2026-10-04 (it was previously kept local to each library); readers that ignore it lose nothing renderable, so it did NOT bump `gvoice`. |
 | `id` | no | Stable identity of the voice across shares: a UUID minted when the voice is created and kept by every export (a copy of a voice gets a NEW id). Two packs with the same `id` are versions of one voice. |
-| `revision` | no | Integer version of the voice, bumped whenever its audio, character or photo changes. On import, an `id` the library already has SHOULD prompt: a higher `revision` is an update (offer **Update**, replacing the local voice, or **Keep both**, saving it as a copy with a new `id`); an equal or lower one is the same or an older version (offer **Keep both**). Absent `id` means every import is a new voice. Added 2026-10-04 without a `gvoice` bump. Gloam Voice Studio mints `id` (revision 1) at creation, bumps `revision` on every edit of the audio, transcript, name, notes, persona, avatar or language takes, writes both on export and restores them on import; a pack whose `id` the library already has is imported as a copy with a new `id`, unless the caller asks to update and the pack's `revision` is higher. |
+| `revision` | no | Integer version of the voice, bumped whenever its audio, character or photo changes. On import, an `id` the library already has SHOULD prompt: a higher `revision` is an update (offer **Update**, replacing the local voice, or **Keep both**, saving it as a copy with a new `id`); an equal or lower one is the same or an older version (offer **Keep both**). Absent `id` means every import is a new voice. Added 2026-10-04 without a `gvoice` bump. Gloam Voice Studio mints `id` at creation (or on a voice's first edit or export if it predates ids), bumps `revision` on every edit of the audio, transcript, name, notes, persona, avatar or language takes, writes both on export and restores them on import; a pack whose `id` the library already has is imported as a copy with a new `id`, unless the caller asks to update and the pack's `revision` is higher. An update parks the old voice, imports the new pack, and puts the old one back if the import fails, so a bad pack never costs the voice it was meant to replace. A voice without an `id` compares as `revision` 0. Takes carry no `id` of their own. |
 | `enginePace` | no | Engine id → pace, overriding `pace` for that engine alone. Resolution is `enginePace[engine] ?? pace ?? 1.0`; a non-positive value MUST be treated as absent. Exists because engines do not implement speed alike — on `lux-tts` it is native and graph-level and on `supertonic` it feeds the duration predictor, while other backends apply a generic time-domain stretch that is audibly wrong on a voice. A reader that ignores this key falls back to `pace`, which is why adding it does NOT bump `gvoice`. |
 | `source` | no | Variant key → `{ audio, text, language?, style? }`. `style` is how the take is delivered: `{ name, vocabulary?, arousal?, valence? }` (see "Styles" below); absent means the voice's natural delivery. See "Choosing a take" below. Paths are pack-relative. `language` is the take's BCP-47 language (`"es"`, `"en-US"`); absent means unstated. A bilingual voice carries one take per language (e.g. variant `es` beside `base`); a reader rendering a line in a given language SHOULD use the take whose `language` matches, else `base`. Readers that ignore it render every line from `base`, which is a valid reading, so adding it did NOT bump `gvoice`. |
 | `engines` | no | Engine id → variant key → **list** of pack-relative paths. One rendition can be several files (`lux-tts` is audio + transcript); a single-file engine carries a one-element list. Readers MUST read every member listed, not just the first. |
@@ -496,6 +546,10 @@ an old reader ignores, falling back to `pace`. No bump. `avatar` (added
 which was the only outcome before the key existed. `engines/qwen3-0.6b/` (added
 2026-10-03) is a third: an old reader skips the folder and serves the voice from
 `source/`, as before.
+
+A reader MAY refuse a version below its own only because the shape no longer
+decodes, never as a policy of "exactly mine". The Swift implementation does this
+for `gvoice: 1` alone, for the reason given in the field table.
 
 That split is what makes forward compatibility possible at all: readers
 reject `gvoice` values *above* what they implement (they don't understand the
@@ -566,6 +620,83 @@ Exporters MUST still offer an option to omit `source/` for packs shared outside
 the owner's own machines, since `source/` lets any recipient re-clone the voice
 into any engine. Omitting it is the exception, not the default.
 
+## Exporting
+
+What the Swift reference exporter writes, so a byte-for-byte comparison of two
+exports of one voice means something:
+
+- **Order.** `variants` lists `base` first, then the other keys alphabetically.
+  Each take's audio is `source/ref-<key>.wav` and its engine members carry the
+  `-<key>` suffix (see "Variant member names"). The manifest uses sorted keys.
+- **Byte-stable.** Every zip entry carries the fixed date 1980-01-01 and is
+  deflated, and engine members are written in sorted order. Sync clients hash
+  an export to tell whether a voice changed, and a moving timestamp made every
+  pack look changed on every cycle. Writers SHOULD preserve this property.
+- **Engines that do not travel.** `elevenlabs` is never exported: its `voiceId`
+  resolves against the exporter's own account. `kokoro` and `qwen3-design` are
+  omitted from a voice that carries `source/`, because a pointer to a preset or
+  text-designed voice inside a cloned pack claims a likeness that does not exist
+  (a pack "including" `kokoro` would render its person as a stranger). They ARE
+  kept for a pack with no source of its own, where the preset is the identity
+  and stripping it would leave an empty, unimportable pack. A library may hold
+  all three; the exporter, not the library, decides.
+- **Prepared voices follow `source/`.** `engines/qwen3-0.6b/` and
+  `engines/qwen3-1.7b/` are written only when `source/` is.
+- **Avatar.** `avatar.png` is written whether or not `source/` is, and is not
+  counted as an asset: a voice with only an avatar has nothing to export, and
+  the export fails.
+
+## Importing
+
+What a reader SHOULD bound, and what the Swift reference importer does with the
+parts the rules above leave open:
+
+- **Limits, checked before extracting.** A pack with more than 1000 entries is
+  rejected outright. A member over 200 MB uncompressed is skipped as if absent
+  (Rule 1). The Qwen files and the avatar have tighter caps, stated in their
+  sections.
+- **Hostile paths abort, missing ones skip.** An engine id, variant key or
+  member file name that is empty, `.`, `..`, or contains `/` or `\` is not a
+  dangling reference but an attack: the import fails. In the base variant that
+  happens before anything is written; in a take it happens after the base is
+  already installed, so the failure is not atomic (Rule 3 covers only a base
+  with nothing installable). A leading `./` on a member path is tolerated. A member that is
+  merely absent is skipped as Rule 1 says.
+- **Base first.** `base` is resolved and written before any take is touched
+  (Rule 3). When `variants` is absent the keys are derived from `source` and
+  `engines`.
+- **Takes** are installed as `<baseSlug>-<key>` named `<name> <key>`, and take
+  their `language` and `style` from `source[<key>]`. A `style` on `base` is read
+  but not applied: the base is the voice's own delivery.
+- **Language** of the voice is `language` if present, else `source.base.language`.
+- **Identity** is set last, because the setters above bump `revision`. An `id`
+  already present in the library makes the import a copy and gives it a fresh
+  `id`; "update" replaces the old voice instead (see the `revision` field).
+- **Legacy take packs.** Before takes lived inside their voice, a take was
+  exported as a standalone pack whose slug was `<voice>-<key>`. A pack with only
+  `base`, whose slug and name mark it as a take of a voice already in the
+  library, is installed as that voice's take. If it is already there, nothing
+  is rewritten.
+
+## The reference standard
+
+A reference is not stored as handed over. When one enters a library — recorded,
+combined, imported or baked — it passes through `ReferenceStandard`: first its
+cut-off ending is trimmed, then its level is set.
+
+- **Tail.** A clip must not end on a sound it cuts off, because Qwen3-TTS
+  continues the reference and its first generated frame picks up wherever the
+  clip stops. When a clip ends on speech-loud sound that follows a quiet stretch
+  (at least 60 ms below −50 dB, within the last 0.5 s), it is shortened to end
+  at that quiet. A clip that already ends quiet, or fades with no quiet before
+  the end, is untouched.
+- **Loudness.** −17.0 LUFS (K-weighted); the `gain` field carries only the
+  per-voice trim on top.
+
+The standard applies to a member named `ref.wav` (source or any engine copy) or
+`ref-<key>.wav`. Sections are written already at the standard so that applying it
+again leaves their bytes, and the hashes beside them, unchanged.
+
 ## What import does NOT preserve
 
 Import installs a pack into *this* library, which already has its own
@@ -591,6 +722,24 @@ producer metadata, not a local identifier this library owns.
 
 ## Known gaps
 
+- **Unknown manifest keys are not preserved.** Rule 1 requires unknown fields
+  to survive import → re-export. The Swift implementation decodes the manifest
+  into a fixed struct, so an unrecognised top-level key (or one inside a
+  `source` entry) is dropped on re-export. It does preserve `provenance`, and
+  it stores and re-exports the members of engines it has never heard of.
+  Until that is fixed the implementation does not meet this rule, and a
+  third-party key MUST NOT be relied on to survive a round trip through it.
+- **Manifest decoding is strict for known fields.** A wrong-typed value in a
+  field the implementation knows (a `persona` with no `systemPrompt`, a `pace`
+  that is a string) fails the whole import as an invalid archive, rather than
+  being dropped. Unknown keys and absent members are the cases Rule 1 covers;
+  this one it does not, and a lenient reader that skips the bad field is also
+  valid.
+- **The `ref_codes.npy` frame ceiling assumes a 20 s encoder.** The reader
+  accepts at most 256 frames, enough for the 20 s encoder (≤ 250). The shipped
+  encoder takes 40 s, which can emit about twice that. The reader and this
+  document should agree on one number before a long section is stored.
+
 - **Cross-implementation zip edge cases are untested.** Duplicate member
   names and directory-entry case sensitivity are handled however each zip
   library's reader happens to handle them (Swift's `ZIPFoundation` vs.
@@ -613,10 +762,14 @@ An implementation conforms when it can:
 - round-trip `provenance` unchanged even though its shape is not understood;
 - round-trip an `avatar`, and import a pack whose `avatar` names a missing
   or non-PNG member without failing (Rule 1);
-- export with and without `source/`, dropping `engines/qwen3-0.6b/` with it;
-- ignore (and re-prepare) an `engines/qwen3-0.6b/` whose `derivedFrom.sha256`,
-  `prepVersion`, `mel` or `text` does not match what it would prepare from, or
-  whose arrays are malformed, without failing the pack.
+- export with and without `source/`, dropping `engines/qwen3-0.6b/` and
+  `engines/qwen3-1.7b/` with it;
+- ignore (and re-prepare) an `engines/qwen3-0.6b/` or `engines/qwen3-1.7b/`
+  whose `derivedFrom.sha256`, `prepVersion`, `mel` or `text` does not match what
+  it would prepare from, or whose arrays are malformed, without failing the pack;
+- never consume the other size's prepared-voice folder;
+- fail the whole import on a path with an empty, `.`/`..`, `/` or `\` component,
+  and on a `gvoice` above the newest version it reads.
 
 ## Roadmap (documented, not yet in the format)
 
