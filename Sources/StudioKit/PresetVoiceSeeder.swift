@@ -18,6 +18,8 @@ public enum PresetVoiceSeeder {
         public var created: Int = 0
         public var refreshed: Int = 0
         public var skipped: Int = 0
+        /// Stray copies of a preset removed (see `removeStrayCopies`).
+        public var removed: Int = 0
     }
 
     @discardableResult
@@ -36,7 +38,35 @@ public enum PresetVoiceSeeder {
                 report.skipped += 1
             }
         }
+        report.removed = removeStrayCopies(of: catalog, in: library)
         return report
+    }
+
+    /// A pack this seeder wrote that sits at a slug other than its preset's own, still untouched.
+    ///
+    /// An import names a voice from its display name, so a preset exported and imported again lands at
+    /// `adam-american-english` beside the seeded `kokoro-am-adam`: same binding, same name, nothing
+    /// anyone ever edited, and a second row for one voice. The preset's own pack is the one the seeder
+    /// maintains, so the copy goes, but only when it is provably the same voice: carries our mark for
+    /// that (engine, speaker), has not been touched (the test `isBundled` uses), holds no takes, and
+    /// the preset's own pack exists. Anything a person changed, renamed included, is left alone.
+    private static func removeStrayCopies(of catalog: [PresetVoice],
+                                          in library: VoiceLibrary) -> Int {
+        var removed = 0
+        for meta in library.list() {
+            guard case .object(let provenance)? = meta.provenance,
+                  case .object(let mark)? = provenance["preset"],
+                  case .string(let engine)? = mark["engine"],
+                  case .string(let speaker)? = mark["speaker"],
+                  let preset = catalog.first(where: { $0.engine == engine && $0.speaker == speaker }),
+                  preset.slug != meta.slug,
+                  case .untouched = state(meta: meta, in: library, version: nil),
+                  library.layout.variantKeys(of: meta.slug).isEmpty,
+                  (try? library.meta(preset.slug)) != nil
+            else { continue }
+            if (try? library.delete(meta.slug)) != nil { removed += 1 }
+        }
+        return removed
     }
 
     // MARK: what is safe to write
@@ -93,11 +123,17 @@ public enum PresetVoiceSeeder {
         // whatever text shipped first.
         let seededName: String? = { if case .string(let v)? = mark["name"] { return v }; return nil }()
         let seededNotes: String? = { if case .string(let v)? = mark["notes"] { return v }; return nil }()
+        // Notes that are missing are an edit only if something edited them: clearing the description
+        // goes through `update`, which mints the voice's `id`. A pack with neither was written by an
+        // older import that dropped `notes` (they were not carried until 2026-10-04), and it is still ours.
+        let notesDropped = meta.notes == nil && meta.id == nil
         guard !hasReference, !hasAvatar, meta.persona == nil, meta.gain == nil,
-              meta.name == seededName, meta.notes == seededNotes
+              meta.name == seededName, meta.notes == seededNotes || notesDropped
         else { return .userOwned }
 
-        return .untouched(stale: version.map { seededVersion != $0 } ?? false)
+        // A pack missing its notes is refreshed too, which gives them back.
+        let stale = (version.map { seededVersion != $0 } ?? false) || meta.notes != seededNotes
+        return .untouched(stale: stale)
     }
 
     // MARK: writing

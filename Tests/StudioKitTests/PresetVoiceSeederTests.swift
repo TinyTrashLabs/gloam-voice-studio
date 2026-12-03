@@ -155,4 +155,77 @@ final class PresetVoiceSeederTests: XCTestCase {
         XCTAssertEqual(try lib.meta("supertonic-m1").name, "Mine")
         XCTAssertEqual(report.created, PresetVoiceCatalog.all.count - 1)
     }
+
+    // MARK: packs written by an older import
+
+    /// Rewrites a seeded pack the way an import from before 2026-10-04 left it: the preset mark
+    /// is there, `notes` is not.
+    private func dropNotes(_ slug: String) throws {
+        var meta = try lib.meta(slug)
+        meta.notes = nil
+        try lib.write(meta, to: try lib.folder(slug))
+    }
+
+    func testAPackWhoseNotesWereDroppedIsStillBundledAndGetsThemBack() throws {
+        PresetVoiceSeeder.seed(into: lib)
+        let notes = try XCTUnwrap(try lib.meta("supertonic-m1").notes)
+        try dropNotes("supertonic-m1")
+        XCTAssertTrue(PresetVoiceSeeder.isBundled(try lib.meta("supertonic-m1"), in: lib))
+
+        let report = PresetVoiceSeeder.seed(into: lib)
+        XCTAssertEqual(report.refreshed, 1)
+        XCTAssertEqual(try lib.meta("supertonic-m1").notes, notes)
+    }
+
+    func testClearingNotesIsAnEditEvenThoughTheyAreAbsent() throws {
+        PresetVoiceSeeder.seed(into: lib)
+        _ = try lib.update("supertonic-m2", notes: "")   // mints the voice's id
+        XCTAssertNil(try lib.meta("supertonic-m2").notes)
+        XCTAssertFalse(PresetVoiceSeeder.isBundled(try lib.meta("supertonic-m2"), in: lib))
+        PresetVoiceSeeder.seed(into: lib)
+        XCTAssertNil(try lib.meta("supertonic-m2").notes)
+    }
+
+    // MARK: stray copies
+
+    /// A second pack for the same preset at a name-derived slug, as an import leaves one.
+    private func importCopy(of slug: String, as copy: String) throws {
+        let source = try lib.entry(slug)
+        let files = try source.engines.mapValues { try $0.mapValues { try Data(contentsOf: $0) } }
+        _ = try lib.saveAt(slug: copy, name: source.meta.name, refWav: nil, refText: "",
+                           provenance: source.meta.provenance, engines: files)
+    }
+
+    func testAnUntouchedStrayCopyOfAPresetIsRemoved() throws {
+        PresetVoiceSeeder.seed(into: lib)
+        try importCopy(of: "kokoro-af-heart", as: "heart-american-english")
+        let before = lib.list().count
+
+        let report = PresetVoiceSeeder.seed(into: lib)
+        XCTAssertEqual(report.removed, 1)
+        XCTAssertEqual(lib.list().count, before - 1)
+        XCTAssertNil(try? lib.meta("heart-american-english"))
+        XCTAssertNotNil(try? lib.meta("kokoro-af-heart"))
+        XCTAssertEqual(PresetVoiceSeeder.seed(into: lib).removed, 0)
+    }
+
+    func testAStrayCopyAPersonEditedIsKept() throws {
+        PresetVoiceSeeder.seed(into: lib)
+        try importCopy(of: "kokoro-af-heart", as: "heart-american-english")
+        _ = try lib.setPersona("heart-american-english", persona: Persona(systemPrompt: "mine"))
+
+        XCTAssertEqual(PresetVoiceSeeder.seed(into: lib).removed, 0)
+        XCTAssertNotNil(try? lib.meta("heart-american-english"))
+    }
+
+    func testAStrayIsKeptWhenThePresetsOwnPackIsMissing() throws {
+        // Seeding only a narrower catalog: the copy's preset has no pack of its own to stand in for.
+        PresetVoiceSeeder.seed(into: lib)
+        try importCopy(of: "supertonic-m3", as: "m3-copy")
+        let narrow = PresetVoiceCatalog.all.filter { $0.slug != "supertonic-m3" }
+        try lib.delete("supertonic-m3")
+
+        XCTAssertEqual(PresetVoiceSeeder.seed(into: lib, catalog: narrow).removed, 0)
+        XCTAssertNotNil(try? lib.meta("m3-copy"))
+    }
 }
