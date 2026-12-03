@@ -120,6 +120,48 @@ public struct VoiceTakeGrid: Equatable, Sendable {
     }
 }
 
+extension VoiceTakeGrid {
+    /// A take as one sidebar row: its library address and the words that tell it apart from its siblings.
+    public struct SidebarTake: Equatable, Sendable {
+        public let slug: String
+        public let title: String
+    }
+
+    /// The takes under a voice in the sidebar, in the editor's order (the home language first, each
+    /// language's Natural take then Gloam's five, then any other style; other languages after by tag),
+    /// titled from the takes' own `language` and `style`, never from the slug: "Flat" for the home
+    /// language's flat take, "Spanish" for its natural one, "Spanish · Flat" for an acted Spanish one.
+    /// Reading the last word of a slug made English and Spanish takes both say "Excited" and a plain
+    /// Spanish take say "Es".
+    public static func sidebarTakes(base: VoiceMeta, variants: [VoiceMeta],
+                                    locale: Locale = .current) -> [SidebarTake] {
+        let prefix = base.slug + "-"
+        let grid = VoiceTakeGrid(base: base, variants: variants.map { v in
+            (v.slug.hasPrefix(prefix) ? String(v.slug.dropFirst(prefix.count)) : v.slug, v)
+        })
+        var rows: [SidebarTake] = []
+        for row in grid.rows {
+            for column in grid.columns {
+                let cell = grid.takes(row, column).filter { !$0.isDefault }
+                for take in cell {
+                    let words = title(row: row, column: column, locale: locale)
+                    // Two takes with the same language and style: the key is all that is left to tell them apart.
+                    rows.append(SidebarTake(slug: take.slug, title: cell.count > 1 ? "\(words) (\(take.key))" : words))
+                }
+            }
+        }
+        return rows
+    }
+
+    private static func title(row: Row, column: Column, locale: Locale) -> String {
+        let style = column.isNatural ? nil : column.title
+        if row.isHome { return style ?? "Natural" }
+        let tag = row.language ?? ""
+        let language = locale.localizedString(forLanguageCode: tag) ?? tag.uppercased()
+        return style.map { "\(language) · \($0)" } ?? language
+    }
+}
+
 extension VoiceLibrary {
     /// The grid of everything `slug` carries, or nil when it isn't a voice (a take address, or unknown).
     public func takeGrid(of slug: String) -> VoiceTakeGrid? {

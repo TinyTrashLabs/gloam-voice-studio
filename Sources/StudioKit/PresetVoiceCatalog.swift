@@ -37,8 +37,13 @@ public struct PresetVoice: Sendable, Equatable {
 /// it — not to whichever view happened to be rendering a picker.
 public enum PresetVoiceCatalog {
     /// Bumped when the table below changes. Only packs still untouched by the
-    /// user are refreshed; see `PresetVoiceSeeder`.
-    public static let version = 1
+    /// user are refreshed; see `PresetVoiceSeeder`. The app seeds once per
+    /// version, so a change to the seeder's own rules needs a bump too.
+    ///
+    /// 2: untouched packs that lost their notes get them back, and stray
+    /// import copies of a preset (`adam-american-english` beside
+    /// `kokoro-am-adam`) are removed.
+    public static let version = 2
 
     /// Slug prefix marking a pack as one of these. Chosen so it can never
     /// collide with a user's voice and so `VoiceGrouping.voiceBaseSlug` never
