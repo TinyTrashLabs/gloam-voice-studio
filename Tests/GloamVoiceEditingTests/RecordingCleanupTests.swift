@@ -16,6 +16,40 @@ final class RecordingCleanupTests: XCTestCase {
         XCTAssertEqual(Double(t.count) / Double(sr), expected, accuracy: 0.06)
     }
 
+    private func noise(seconds: Double, db: Float) -> [Float] {
+        // Uniform noise at `db` RMS (uniform RMS = amp / sqrt(3)).
+        let amp = Float(pow(10, Double(db) / 20) * 3.0.squareRoot())
+        var g = SystemRandomNumberGenerator()
+        return (0..<Int(seconds * Double(sr))).map { _ in Float.random(in: -amp...amp, using: &g) }
+    }
+    private func tone(seconds: Double, db: Float) -> [Float] {
+        tone(seconds: seconds, amp: Float(pow(10, Double(db) / 20) * 2.0.squareRoot()))
+    }
+
+    /// David's 15 Pro take, 2026-12-04: a quiet room (-71 dB) and an
+    /// ordinary read that the mic (measurement mode, no gain) puts at about
+    /// -42 dB, its last words ("it needs") at -48 to -60. The fixed -45 dB
+    /// cut line sat 3 dB under normal speech and trimmed those words as
+    /// silence, so every clone's transcript ended in words its audio did
+    /// not have. The cut line now follows the room.
+    func testTrimKeepsTheLastWordsOfAQuietTake() {
+        let s = noise(seconds: 1, db: -71) + tone(seconds: 6, db: -42)
+            + tone(seconds: 0.6, db: -54) + noise(seconds: 2, db: -71)
+        let t = RecordingCleanup.trim(s, sampleRate: sr)
+        let seconds = Double(t.count) / Double(sr)
+        XCTAssertGreaterThanOrEqual(seconds, 6.6 + RecordingCleanup.padSeconds - 0.06,
+                                    "the last words were trimmed as silence")
+        XCTAssertLessThan(seconds, 6.6 + 2 * RecordingCleanup.padSeconds + 0.12,
+                          "the room tone was not trimmed")
+    }
+
+    /// A noisy room keeps the old floor: its noise is not speech.
+    func testTrimStillCutsANoisyRoomsTone() {
+        let s = noise(seconds: 1, db: -52) + tone(seconds: 4, db: -30) + noise(seconds: 2, db: -52)
+        let t = RecordingCleanup.trim(s, sampleRate: sr)
+        XCTAssertEqual(Double(t.count) / Double(sr), 4 + 2 * RecordingCleanup.padSeconds, accuracy: 0.12)
+    }
+
     func testTrimLeavesAnAllSilentTakeAlone() {
         let s = silence(seconds: 4)
         XCTAssertEqual(RecordingCleanup.trim(s, sampleRate: sr).count, s.count)
