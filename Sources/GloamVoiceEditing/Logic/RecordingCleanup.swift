@@ -16,8 +16,15 @@ public enum RecordingCleanup {
     /// Never push a peak past this; a take whose peaks would exceed it is
     /// levelled to the peak instead.
     public static let peakCeiling: Float = 0.95
-    /// Blocks under this are silence for trimming.
+    /// The highest the silence line ever goes: in a noisy room, blocks
+    /// under this are silence for trimming.
     public static let trimFloorDb: Float = -45
+    /// Above the room's own noise floor, a block is not silence. The line is
+    /// `min(trimFloorDb, noiseFloor + trimAboveNoiseDb)`: a fixed -45 alone
+    /// sat 3 dB under an ordinary read on an iPhone mic (about -42 dBFS in
+    /// measurement mode) and cut the take's last words as silence, though
+    /// the room was at -71 (2026-12-04, 15 Pro and 13 mini).
+    public static let trimAboveNoiseDb: Float = 10
     /// Kept on each side of the speech so the first word is not clipped off.
     public static let padSeconds = 0.15
 
@@ -29,7 +36,7 @@ public enum RecordingCleanup {
     public static func trim(_ samples: [Float], sampleRate: Int) -> [Float] {
         guard !samples.isEmpty else { return samples }
         let block = max(1, sampleRate / 20)
-        let floor = pow(10, trimFloorDb / 20)
+        let floor = pow(10, silenceLineDb(samples, sampleRate: sampleRate) / 20)
         var first: Int? = nil, last: Int? = nil
         var i = 0
         while i < samples.count {
@@ -45,6 +52,13 @@ public enum RecordingCleanup {
         guard let first, let last else { return samples }   // all silence: leave it to the quality check
         let pad = Int(padSeconds * Double(sampleRate))
         return Array(samples[max(0, first - pad)..<min(samples.count, last + pad)])
+    }
+
+    /// Where silence ends for this take: `trimAboveNoiseDb` over its own
+    /// noise floor, never above `trimFloorDb`.
+    public static func silenceLineDb(_ samples: [Float], sampleRate: Int) -> Float {
+        let room = RecordingCheck.measure(samples, sampleRate: sampleRate).noiseFloorDb
+        return min(trimFloorDb, room + trimAboveNoiseDb)
     }
 
     /// Scale so the speech sits at `targetSpeechDb`, unless that would push a

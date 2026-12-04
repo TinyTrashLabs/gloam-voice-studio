@@ -124,6 +124,26 @@ enum LuxMelFeatures {
 
 private let luxLog = Logger(subsystem: "fm.gloam.studio", category: "luxtts")
 
+/// A [luxmem] line: Debug builds only, so a release build stays quiet.
+private func luxMemLog(_ format: String, _ args: CVarArg...) {
+    #if DEBUG
+    withVaList(args) { NSLogv(format, $0) }
+    #endif
+}
+
+/// phys_footprint in MB (what jetsam enforces), for the [luxmem] lines.
+private func luxFootprintMB() -> Int {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(
+        MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let kr = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    return kr == KERN_SUCCESS ? Int(info.phys_footprint / 1_000_000) : -1
+}
+
 // MARK: - LuxSpeechModel
 
 public final class LuxSpeechModel: SpeechModel, @unchecked Sendable {
@@ -154,14 +174,26 @@ public final class LuxSpeechModel: SpeechModel, @unchecked Sendable {
     /// authorisation). Off for clients that do not own that permission.
     private let leadInTrimming: Bool
 
+    /// The acoustic model's weight dtype (`load(...acousticDType:)`); the
+    /// vocoder stays float32.
+    private let acousticDType: DType
+
+    /// The dtype the acoustic model computes in (`load(...computeDType:)`):
+    /// prompt features and noise enter in it, and every activation follows
+    /// them. Float32 with float16 weights is "weights-only" half precision.
+    private let computeDType: DType
+
     public init(
         model: ZipVoiceDistill, vocoder: LuxVocoder, tokenizer: LuxTokenizer,
-        leadInTrimming: Bool = true
+        leadInTrimming: Bool = true, acousticDType: DType = .float32,
+        computeDType: DType = .float32
     ) {
         self.model = model
         self.vocoder = vocoder
         self.tokenizer = tokenizer
         self.leadInTrimming = leadInTrimming
+        self.acousticDType = acousticDType
+        self.computeDType = computeDType
     }
 
     public var sampleRate: Int { LuxVocoder.outputSampleRate }
@@ -285,8 +317,11 @@ public final class LuxSpeechModel: SpeechModel, @unchecked Sendable {
             let prompt = try await encodePrompt(path: refPath, refText: request.refText)
             let textTokens = try tokenizer.textToTokenIDs(request.text)
             let promptTokens = try tokenizer.textToTokenIDs(prompt.effectiveRefText)
+            luxMemLog("[luxmem] after prompt + tokenize: active %d MB, cache %d MB, footprint %d MB",
+                  Memory.activeMemory / 1_000_000, Memory.cacheMemory / 1_000_000, luxFootprintMB())
 
             let promptFeatures = prompt.features.expandedDimensions(axis: 0)  // (1, T, 100)
+                .asType(computeDType)
 
             let output = model.sample(
                 tokens: [textTokens],
@@ -301,6 +336,10 @@ public final class LuxSpeechModel: SpeechModel, @unchecked Sendable {
                 durationPadFrames: 16
             )
             eval(output.features)
+            let mb = { (b: Int) in b / 1_000_000 }
+            luxMemLog("[luxmem] after acoustic model: frames %d + prompt %d, mlx peak %d MB, active %d MB, cache %d MB, footprint %d MB",
+                  output.features.dim(1), prompt.features.dim(0), mb(Memory.peakMemory), mb(Memory.activeMemory), mb(Memory.cacheMemory), luxFootprintMB())
+            Memory.peakMemory = 0
 
             #if DEBUG
             if ProcessInfo.processInfo.environment["LUXTTS_DUMP_DEBUG"] != nil {
@@ -320,7 +359,7 @@ public final class LuxSpeechModel: SpeechModel, @unchecked Sendable {
             // Undo feat_scale before the vocoder, mirroring the reference
             // `pred_features / 0.1` in modeling_utils.generate.
             let wav = vocoder.decode(
-                output.features / LuxMelFeatures.featScale,
+                output.features.asType(.float32) / LuxMelFeatures.featScale,
                 returnSmooth: request.returnSmooth ?? true)
             var samplesArray = wav.squeezed()
 
@@ -333,9 +372,13 @@ public final class LuxSpeechModel: SpeechModel, @unchecked Sendable {
             }
             samplesArray = MLX.clip(samplesArray, min: -1.0, max: 1.0)
             eval(samplesArray)
+            luxMemLog("[luxmem] after vocoder: mlx peak %d MB, active %d MB, cache %d MB, footprint %d MB",
+                  mb(Memory.peakMemory), mb(Memory.activeMemory), mb(Memory.cacheMemory), luxFootprintMB())
 
             var samples = samplesArray.asArray(Float.self)
             Memory.clearCache()
+            luxMemLog("[luxmem] after clearCache: active %d MB, cache %d MB, footprint %d MB",
+                  mb(Memory.activeMemory), mb(Memory.cacheMemory), luxFootprintMB())
             if leadInTrimming {
                 samples = await LuxLeadInTrimmer.trimLeadIn(
                     samples: samples, sampleRate: sampleRate, expectedText: request.text)
@@ -400,7 +443,8 @@ extension LuxSpeechModel {
     /// best-effort and works without it — so the system prompt appears once,
     /// predictably, rather than inside a synthesize() call.
     public static func load(
-        from directory: URL, phonemizer: any PhonemizerProviding, leadInTrimming: Bool
+        from directory: URL, phonemizer: any PhonemizerProviding, leadInTrimming: Bool,
+        acousticDType: DType = .float32, computeDType: DType = .float32
     ) async throws -> LuxSpeechModel {
         if leadInTrimming {
             Task { await LuxLeadInTrimmer.requestAuthorizationIfNeeded() }
@@ -427,6 +471,18 @@ extension LuxSpeechModel {
             }
         }
         try model.update(parameters: ModuleParameters.unflattened(modelWeights), verify: [.all])
+        // Opt-in half precision for the acoustic model only: ~220 MB less
+        // resident on a phone; output features move ~0.8% RMS (fp16) against
+        // fp32 on identical noise (LuxMemoryBenchTests). Whether that is
+        // audible is a listening question, so the default stays float32.
+        // `computeDType` float32 (the default) keeps the activations in
+        // float32 -- each matmul promotes its half weight -- which is the
+        // weights-only mode David listened to and accepted (2026-11-20).
+        // Float16 compute too left an audible artifact in a 336-char line.
+        if acousticDType != .float32 {
+            modelWeights = [:]
+            model.update(parameters: model.parameters().mapValues { $0.asType(acousticDType) })
+        }
         eval(model)
 
         let vocoder = LuxVocoder()
@@ -438,7 +494,8 @@ extension LuxSpeechModel {
 
         return LuxSpeechModel(
             model: model, vocoder: vocoder, tokenizer: tokenizer,
-            leadInTrimming: leadInTrimming)
+            leadInTrimming: leadInTrimming, acousticDType: acousticDType,
+            computeDType: computeDType)
     }
 
     private static func weightURLs(in directory: URL) throws -> (model: URL, vocoder: URL) {
