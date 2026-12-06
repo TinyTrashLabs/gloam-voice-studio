@@ -159,4 +159,44 @@ final class VoiceTakeGridTests: XCTestCase {
         XCTAssertEqual(lib.takeGrid(of: slug)?.takes.count, 12)
         XCTAssertThrowsError(try lib.deleteTake(slug), "the voice itself is not a take")
     }
+
+    // MARK: sidebar rows
+
+    private let en = Locale(identifier: "en_US")
+
+    /// Stefan's shape: five English emotions, a plain Spanish take and five acted Spanish ones. Read from the
+    /// slug's last word, these were "Es, Excited, Flat, Hype, Neutral, Warm, Excited, Flat, …": two of each
+    /// emotion with nothing to tell them apart.
+    func testSidebarTakesTellEnglishFromSpanishAndNameThePlainOne() {
+        let g = VoiceStyle.gloam
+        var variants = ["flat", "neutral", "warm", "excited", "hype"].map {
+            meta("stefan-\($0)", style: g[$0])
+        }
+        variants.append(meta("stefan-es", language: "es"))
+        variants += ["flat", "neutral", "warm", "excited", "hype"].map {
+            meta("stefan-es-\($0)", language: "es", style: g[$0])
+        }
+        let takes = VoiceTakeGrid.sidebarTakes(base: meta("stefan", language: "en"),
+                                               variants: variants.shuffled(), locale: en)
+        XCTAssertEqual(takes.map(\.title), [
+            "Flat", "Neutral", "Warm", "Excited", "Hype",
+            "Spanish", "Spanish · Flat", "Spanish · Neutral", "Spanish · Warm",
+            "Spanish · Excited", "Spanish · Hype"])
+        XCTAssertEqual(takes.map(\.slug).first, "stefan-flat")
+        XCTAssertEqual(Set(takes.map(\.title)).count, takes.count, "no two rows read the same")
+    }
+
+    func testSidebarTakesKeepOlderPacksAndFreeFormExpressionsReadable() {
+        // No style or language fields: the key names the Gloam style, and an unknown key names itself.
+        let takes = VoiceTakeGrid.sidebarTakes(
+            base: meta("cruz"), variants: [meta("cruz-sad"), meta("cruz-hype")], locale: en)
+        XCTAssertEqual(takes.map(\.title), ["Hype", "Sad"])
+    }
+
+    func testSidebarTakesDoNotShowABaseThatIsNotAVariant() {
+        let takes = VoiceTakeGrid.sidebarTakes(base: meta("ms-hart", language: "en"),
+                                               variants: [meta("ms-hart-pt-br", language: "pt-BR")], locale: en)
+        XCTAssertEqual(takes.count, 1)
+        XCTAssertFalse(takes[0].title.hasSuffix("Br"))   // the last word of the slug is a region, not a take
+    }
 }

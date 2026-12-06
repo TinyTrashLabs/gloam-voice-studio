@@ -176,7 +176,8 @@ struct VoiceSidebarView: View {
     /// One sidebar row. A base voice with acted variants shows a disclosure chevron
     /// and a count badge; variants render indented under their base, labeled by emotion.
     @ViewBuilder
-    private func voiceRow(_ voice: VoiceMeta, isVariant: Bool, variantCount: Int) -> some View {
+    private func voiceRow(_ voice: VoiceMeta, isVariant: Bool, variantCount: Int,
+                          takeTitle: String? = nil) -> some View {
         let isPlaying = refPlayer.playingID == voice.slug
         // Engine-matched enablement: derived from the voice's pack contents
         // (source audio and/or engines/<id>/ renditions). Unrenderable rows
@@ -215,7 +216,7 @@ struct VoiceSidebarView: View {
                             size: isVariant ? 20 : 26)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
-                    Text(isVariant ? variantEmotionLabel(voice.slug) : label.title)
+                    Text(isVariant ? (takeTitle ?? voice.name) : label.title)
                         .font(isVariant ? .callout : .body)
                         .foregroundStyle(renderable ? Brand.fg : Brand.fgDim)
                         .lineLimit(1).truncationMode(.tail)
@@ -324,11 +325,6 @@ struct VoiceSidebarView: View {
         .fixedSize()
     }
 
-    private func variantEmotionLabel(_ slug: String) -> String {
-        guard let dash = slug.lastIndex(of: "-") else { return slug }
-        return String(slug[slug.index(after: dash)...]).capitalized
-    }
-
     private func toggleExpanded(_ slug: String) {
         if expandedBases.contains(slug) { expandedBases.remove(slug) } else { expandedBases.insert(slug) }
     }
@@ -384,8 +380,11 @@ struct VoiceSidebarView: View {
             // While searching, matched groups show their variants without
             // needing a chevron click — the match may BE a variant.
             if expandedBases.contains(group.base.slug) || !searchText.isEmpty {
-                ForEach(group.variants, id: \.slug) { variant in
-                    voiceRow(variant, isVariant: true, variantCount: 0)
+                let metas = Dictionary(group.variants.map { ($0.slug, $0) }, uniquingKeysWith: { a, _ in a })
+                ForEach(VoiceTakeGrid.sidebarTakes(base: group.base, variants: group.variants), id: \.slug) { take in
+                    if let variant = metas[take.slug] {
+                        voiceRow(variant, isVariant: true, variantCount: 0, takeTitle: take.title)
+                    }
                 }
             }
         }
