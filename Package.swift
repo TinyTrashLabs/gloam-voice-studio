@@ -22,6 +22,8 @@ let package = Package(
         // deliberately no EngineKit, so the Furby control app (and anything
         // else) can get a voice changer without linking a TTS stack.
         .library(name: "VoiceFXKit", targets: ["VoiceFXKit"]),
+        // Who is talking: speech -> voiceprint. Foundation + CoreML only; the app ships the model.
+        .library(name: "VoiceID", targets: ["VoiceID"]),
         // The shared voice-editing API every app uses (iPhone, Mac Studio,
         // radio): the rules (recording/render checks, takes, reference window,
         // clip import, user-facing errors), the `VoiceLibraryStore` protocol a
@@ -413,6 +415,8 @@ let package = Package(
             dependencies: ["SpeechKit"],
             path: "Tests/SpeechKitTests"
         ),
+        .target(name: "VoiceID", path: "Sources/VoiceID"),
+        .testTarget(name: "VoiceIDTests", dependencies: ["VoiceID"], path: "Tests/VoiceIDTests"),
         .testTarget(
             name: "VoiceFXKitTests",
             dependencies: ["VoiceFXKit"],
