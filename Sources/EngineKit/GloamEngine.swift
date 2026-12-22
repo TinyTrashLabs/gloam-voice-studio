@@ -478,7 +478,9 @@ public actor GloamEngine {
         // Whole-take post processing is not chunk-safe. Preserve its exact
         // behavior and expose one final chunk until those processors gain
         // stateful streaming implementations.
-        if request.speed != 1 || request.fx != nil {
+        // A backend that applies speed natively (its knobs offer `speed`) streams at any speed.
+        let nativeSpeed = backend.controls.knobs.speed != nil
+        if (request.speed != 1 && !nativeSpeed) || request.fx != nil {
             let result = try await performSynthesis(backend: backend, request: request)
             continuation.yield(SynthesisChunk(
                 samples: result.samples, sampleRate: result.sampleRate))

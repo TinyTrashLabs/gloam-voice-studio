@@ -20,6 +20,7 @@ extension BackendID {
         case .chatterbox: "Chatterbox"
         case .kokoro: "Kokoro"
         case .supertonic: "SuperTonic"
+        case .supertonicANE: "SuperTonic ANE"
         case .luxTTS: "LuxTTS"
         case .pocketTTS: "Pocket"
         case .dia2: "Dia 2"
@@ -41,7 +42,7 @@ extension BackendID {
     public static let autoSwitchPreference: [BackendID] = [
         .qwen17B, .qwen06B, .qwen06BMobile, .qwen06BANE, .qwen17BANE,
         .chatterboxTurbo, .chatterbox, .luxTTS, .pocketTTS,
-        .kokoro, .qwenCustom, .breezeTTS2, .fishS2Pro, .supertonic,
+        .kokoro, .qwenCustom, .breezeTTS2, .fishS2Pro, .supertonic, .supertonicANE,
     ]
 
     /// The engine to switch to automatically when the selected voice can't be

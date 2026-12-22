@@ -42,6 +42,11 @@ public struct QwenANEModelSet: Sendable, Equatable {
     /// The set a Neural Engine backend loads; nil for any other backend.
     public static func of(_ backend: BackendID) -> QwenANEModelSet? { all.first { $0.backend == backend } }
 
+    /// The Core ML set of any Neural Engine backend (the Qwen sizes and `supertonic3`); nil for MLX backends.
+    public static func neuralEngine(_ backend: BackendID) -> QwenANEModelSet? {
+        backend == .supertonicANE ? supertonic3 : of(backend)
+    }
+
     /// Where the set is installed: the App Group's shared Models folder, beside the MLX models, so Studio,
     /// the radio and the Butler read ONE copy (2026-10-08; it used to be each app's own Application Support).
     public func defaultDirectory(models: URL = StoragePaths.models) -> URL {

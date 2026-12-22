@@ -51,6 +51,10 @@ public enum BackendID: String, CaseIterable, Sendable, Codable {
     case chatterbox
     case kokoro
     case supertonic
+    /// SuperTonic 3 on the Apple Neural Engine (Core ML), no MLX and no GPU: the same ten preset voices
+    /// as `supertonic`, far faster than real time on an iPhone, and it runs beside a GPU-bound LLM.
+    /// Model set `supertonic-3-ane` (see `QwenANEModelSet.supertonic3`, scripts/supertonic-ane/).
+    case supertonicANE = "supertonic-3-ane"
     case luxTTS = "lux-tts"
     case pocketTTS = "pocket-tts"
     case dia2
@@ -60,7 +64,7 @@ public enum BackendID: String, CaseIterable, Sendable, Codable {
     public static let fishCodecSampleRate = 44100
 
     /// The silicon this backend's render runs on; see `SpeechFamily`.
-    public var speechFamily: SpeechFamily { isQwenANE ? .neuralEngine : .gpu }
+    public var speechFamily: SpeechFamily { isQwenANE || self == .supertonicANE ? .neuralEngine : .gpu }
 
     /// The Qwen3-TTS builds that run on the Neural Engine (`QwenANE`), whatever their size.
     public var isQwenANE: Bool { self == .qwen06BANE || self == .qwen17BANE }
@@ -462,6 +466,12 @@ extension BackendID {
         case .supertonic:
             ControlSurface(voiceClone: .none, presetSpeakers: Self.supertonicVoices,
                            instruct: .none, language: false, knobs: Knobs())
+        case .supertonicANE:
+            // Euler steps trade speed for polish (upstream default 5, best 8); speed is native
+            // (it scales the predicted duration), so the engine does not resample afterwards.
+            ControlSurface(voiceClone: .none, presetSpeakers: Self.supertonicVoices,
+                           instruct: .none, language: true,
+                           knobs: Knobs(numSteps: 1...8, speed: 0.7...2.0, seed: true))
         case .pocketTTS:
             // Cloning-only, like LuxTTS. No sampling knobs surfaced: sherpa's
             // Pocket path exposes only a seed (varied per take) — flow steps /
@@ -556,6 +566,8 @@ extension BackendID {
         case .qwen06B, .qwen06BMobile, .qwen17B, .qwenDesign, .qwenCustom,
              .chatterboxTurbo, .fishS2Pro, .chatterbox, .kokoro, .supertonic,
              .luxTTS, .pocketTTS, .dia2: nil
+        // Splits a line past its largest compiled size itself (SupertonicANESpeechModel.render).
+        case .supertonicANE: nil
         // A real limit, but not a fixed one: the 1024-row talker window holds
         // the reference codes too, so the room left depends on the voice.
         // QwenANESpeechModel splits a line past it itself and renders the parts
@@ -578,7 +590,7 @@ extension BackendID {
         case .chatterboxTurbo: .variantClipOnly      // "emotion_adv": false — no knob
         case .kokoro: .none
         case .luxTTS: .variantClipOnly               // prosody comes entirely from the ref clip
-        case .supertonic: .none                      // no emotion knob, no clone (Slice 1)
+        case .supertonic, .supertonicANE: .none      // no emotion knob, no clone (Slice 1)
         case .pocketTTS: .variantClipOnly            // prosody comes entirely from the ref clip
         case .dia2: .dialogueTags
         }
@@ -706,6 +718,13 @@ extension BackendID {
                         defaultSampleRate: 44100, honorsTags: false,
                         needsLicenseAck: true, needsRefAudio: false,
                         minRAMBytes: 8_000_000_000)
+        case .supertonicANE:
+            // The same Open RAIL-M weights as `.supertonic`, converted to Core ML (221 MB: four
+            // multi-function .mlmodelc + indexer + voice styles). Small: 2 GB is plenty.
+            BackendSpec(modelRepo: "tinytrashlabs/supertonic-3-ane",
+                        defaultSampleRate: 44100, honorsTags: false,
+                        needsLicenseAck: true, needsRefAudio: false,
+                        minRAMBytes: 2_000_000_000)
         case .pocketTTS:
             // "kyutai/pocket-tts" is the upstream source of truth (PyTorch,
             // CC-BY-4.0) but NOT what runs here: the runnable artifacts are a
@@ -782,7 +801,7 @@ extension BackendID {
             [.studio, .chatVoice, .apiServer, .downloadable]
         case .luxTTS:
             [.studio, .chatVoice, .apiServer, .downloadable]
-        case .kokoro, .supertonic, .pocketTTS:
+        case .kokoro, .supertonic, .supertonicANE, .pocketTTS:
             // These were absent from `.apiServer` only because the curated
             // array this switch replaced never listed them. Nothing about them
             // is unfit to serve over HTTP, so the omission was drift rather
