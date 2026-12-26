@@ -213,11 +213,26 @@ public final class QwenANEEngine: @unchecked Sendable {
 
     /// Loads host tables, the vocoder head and the compiled Core ML models (`.mlmodelc`).
     /// The vocoder loads first: the Core ML models before anything that maps big files.
-    public init(modelsDirectory: URL) throws {
+    /// - Parameter prefillOnDecode: run the prompt through the talker's decode function a row at a time
+    ///   instead of loading its prefill function too. Each loaded function costs a full copy of the talker's
+    ///   weights on the Neural Engine (~890 MB more for prefill, measured on an iPhone 15 Pro), so iOS, where
+    ///   that counts against the app's memory limit, defaults to it on. The first line of a voice pays one
+    ///   decode call per prompt row; later lines of the voice reuse its cached KV prefix.
+    public init(modelsDirectory: URL, prefillOnDecode: Bool = QwenANEEngine.prefillOnDecodeDefault) throws {
         self.modelsDirectory = modelsDirectory
         host = try HostTables(dir: modelsDirectory.appendingPathComponent("host").path)
         vocoder = try ANEVocoder(modelsDirectory: modelsDirectory)
-        talker = try ANETalkerEngine(coreMLDirectory: modelsDirectory.appendingPathComponent("coreml"), host: host)
+        talker = try ANETalkerEngine(coreMLDirectory: modelsDirectory.appendingPathComponent("coreml"), host: host,
+                                     prefillOnDecode: prefillOnDecode)
+    }
+
+    /// On for iOS (the app's memory limit), off for macOS.
+    public static var prefillOnDecodeDefault: Bool {
+        #if os(iOS)
+        return true
+        #else
+        return false
+        #endif
     }
 
     /// Reads `voices/<name>/{voice.json, ref_codes.npy, spk_embed.npy}` from the models directory.

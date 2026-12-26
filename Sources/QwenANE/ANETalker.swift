@@ -27,7 +27,12 @@ struct GenResult {
 @available(iOS 18.0, macOS 15.0, *)
 final class ANETalkerEngine {
     static let H = 1024, LMAX = 1024, P = 64, HD = 128
-    private let dec: [MLModel], pre: [MLModel], cp: MLModel
+    private let dec: [MLModel], cp: MLModel
+    /// The talker's "prefill" function (64 rows a call), or nil when the prompt goes through "decode" a row at
+    /// a time. Each function of a multifunction model is its own `MLModel`, and iOS charges each one a full
+    /// copy of the weights on the Neural Engine: measured on an iPhone 15 Pro (iOS 27), talker0 "decode" 440 MB,
+    /// + "prefill" 885 MB. Leaving prefill out saves ~890 MB of the app's memory limit.
+    private let pre: [MLModel]?
     private let host: HostTables
     private let ttsPad: [Float]
     private var states: [MLState]
@@ -47,7 +52,10 @@ final class ANETalkerEngine {
     /// Also stop when the raw (unsampled) argmax is EOS, not only when EOS is drawn.
     var eosOnArgmax = true
 
-    init(coreMLDirectory dir: URL, host: HostTables) throws {
+    /// Whether the prompt goes through the decode function a row at a time (no prefill models loaded).
+    var prefillsOnDecode: Bool { pre == nil }
+
+    init(coreMLDirectory dir: URL, host: HostTables, prefillOnDecode: Bool = false) throws {
         self.host = host
         func load(_ name: String, _ fn: String?) throws -> MLModel {
             let c = MLModelConfiguration()
@@ -56,7 +64,7 @@ final class ANETalkerEngine {
             return try MLModel(contentsOf: dir.appendingPathComponent(name + ".mlmodelc"), configuration: c)
         }
         dec = try (0..<2).map { try load("talker\($0)", "decode") }
-        pre = try (0..<2).map { try load("talker\($0)", "prefill") }
+        pre = prefillOnDecode ? nil : try (0..<2).map { try load("talker\($0)", "prefill") }
         cp = try load("cp_ane", nil)
         ttsPad = host.textProj([host.cfg.ttsPad])
         states = dec.map { $0.makeState() }
@@ -125,7 +133,24 @@ final class ANETalkerEngine {
         if aligned > 0, let hit = p.voice?.kv, hit.rows == aligned, hit.matches(p.embeds), restoreKV(hit) {
             s = aligned; reused = aligned
         }
-        while s < n {
+        if pre == nil {
+            // Row by row through decode: the same causal rows (row `pos` sees rows 0...pos) written into the
+            // same KV state, one call per row instead of one per 64.
+            let mp = Self.p16(mask), pl = Self.p16(place), kp = Self.p16(keep)
+            for j in 0..<L { mp[j] = j < s ? 0 : -10000; pl[j] = 0; kp[j] = 1 }
+            var prev: Int? = nil
+            while s < n {
+                try autoreleasepool {
+                    p.embeds.withUnsafeBufferPointer { e in
+                        let xp = Self.p16(x)
+                        for i in 0..<H { xp[i] = Float16(e[s * H + i]) }
+                    }
+                    _ = try step(s, prev)
+                }
+                prev = s; s += 1
+            }
+        }
+        while let pre, s < n {
             let rows = min(P, n - s)
             let xp = Self.p16(px), mp = Self.p16(pmask), pl = Self.p16(pplace), kp = Self.p16(pkeep)
             memset(px.dataPointer, 0, P * H * 2); memset(pplace.dataPointer, 0, L * P * 2)
@@ -354,7 +379,7 @@ final class ANETalkerEngine {
     var usePrefixCache = true
     /// Also stop when the raw (unsampled) argmax is EOS, not only when EOS is drawn.
     var eosOnArgmax = true
-    init(coreMLDirectory dir: URL, host: HostTables) throws {
+    init(coreMLDirectory dir: URL, host: HostTables, prefillOnDecode: Bool = false) throws {
         throw QwenANEError.invalid("the Neural Engine voice needs a Mac with Apple silicon")
     }
     static func allFinite(_ v: [Float]) -> Bool { v.allSatisfy { $0.isFinite } }
