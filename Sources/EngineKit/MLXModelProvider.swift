@@ -72,6 +72,13 @@ public final class MLXModelProvider: ModelProviding, @unchecked Sendable {
                 backend: .luxTTS, message: "lux-tts ONNX runs through EngineKit on macOS only")
             #endif
         }
+        if backend == .supertonicANE {
+            // Core ML on the Neural Engine, like the Qwen ANE sets: no MLX, no GPU.
+            guard #available(macOS 15.0, iOS 18.0, *) else {
+                throw EngineError.generationFailed(backend: backend, message: "\(backend.rawValue) needs macOS 15 or iOS 18")
+            }
+            return try await SupertonicANESpeechModel.load()
+        }
         if backend.isQwenANE {
             // Core ML on the Neural Engine: nothing here touches MLX or the GPU, so it can run
             // beside a GPU-bound LLM. The model set is resolved from QwenANEModelSet.

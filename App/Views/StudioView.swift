@@ -821,6 +821,9 @@ struct StudioView: View {
         case .supertonic:
             "SuperTonic speaks its own preset voice styles — choose one in the voice list. "
             + "Fast, multilingual, 44.1 kHz. No cloning or free-text direction."
+        case .supertonicANE:
+            "SuperTonic's preset voices on the Neural Engine — far faster than real time and it "
+            + "leaves the GPU free. Steps trade speed for polish in Advanced. No cloning or Direction."
         case .pocketTTS:
             "Clones a voice from a reference clip (first ~10s) — the prosody comes from that "
             + "clip. No free-text Direction and no delivery knobs; each take samples fresh."
