@@ -57,7 +57,7 @@ public enum VoiceQualifier {
     /// (G2P + prompt bleed show up as extra words), and a long sentence
     /// (rate drift).
     public static let testLines = [
-        "This is your voice, cloned on your phone. Type anything, and you'll hear it read back like this.",
+        "This is your voice, cloned on your phone. Type anything, and you'll hear it spoken back like this.",   // not "read": Fast says "reed" (ed3020c)
         "Did you remember to call Maria about the meeting at four thirty?",
         "The train leaves from platform nine, and it usually runs a few minutes late on weekdays.",
     ]
