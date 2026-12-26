@@ -960,7 +960,9 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(licenseNotice(for: .breezeTTS2), breezeLicenseNotice)
         XCTAssertTrue(licenseTitle(for: .breezeTTS2).contains("Non-Commercial"))
         // Pairwise distinct: a gated backend must never borrow another's text.
-        let gated = BackendID.allCases.filter(\.spec.needsLicenseAck)
+        // The two SuperTonic backends run the same model under the same license.
+        XCTAssertEqual(licenseNotice(for: .supertonicANE), supertonicLicenseNotice)
+        let gated = BackendID.allCases.filter { $0.spec.needsLicenseAck && $0 != .supertonicANE }
         XCTAssertEqual(Set(gated.map(licenseNotice(for:))).count, gated.count)
         XCTAssertEqual(Set(gated.map(licenseTitle(for:))).count, gated.count)
     }

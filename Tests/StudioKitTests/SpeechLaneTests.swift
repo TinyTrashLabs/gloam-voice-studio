@@ -139,7 +139,10 @@ final class SpeechLaneTests: XCTestCase, @unchecked Sendable {
     func testFamilies() {
         XCTAssertEqual(BackendID.qwen06BANE.speechFamily, .neuralEngine)
         XCTAssertEqual(BackendID.qwen17BANE.speechFamily, .neuralEngine)
-        for b in BackendID.allCases where !b.isQwenANE { XCTAssertEqual(b.speechFamily, .gpu, b.rawValue) }
+        XCTAssertEqual(BackendID.supertonicANE.speechFamily, .neuralEngine)
+        for b in BackendID.allCases where !b.isQwenANE && b != .supertonicANE {
+            XCTAssertEqual(b.speechFamily, .gpu, b.rawValue)
+        }
     }
 
     func testANEAndMLXRequestsOverlap() async throws {
