@@ -37,13 +37,28 @@ final class QwenVoicePrepFolderTests: XCTestCase {
                                   spkEmbedding: [Float](repeating: 0.25, count: 1024))
         }
     }
-    private func run(_ master: Data, _ e: Encoder, words: String = "alpha beta gamma. delta epsilon zeta. eta theta iota.",
+    private func run(_ master: Data, _ e: Encoder, words: String = String(repeating: "alpha beta gamma. delta epsilon zeta. eta theta iota. ", count: 8)
+                         .trimmingCharacters(in: .whitespaces),
                      heard: String? = nil) async throws -> QwenVoicePrep.Prepared {
         try await QwenVoicePrep.prepareEngineFolder(
             voiceDir: voiceDir, masterWAV: master, transcript: words, cacheDirectory: cache,
             transcribe: { _ in heard }, limitSamples: limit, encode: fake(e))
     }
     private var sectionURL: URL { voiceDir.appendingPathComponent(QwenVoicePrep.sectionMember) }
+
+    /// Qwen reads the reference text and the script as one stream, so a transcript that stops mid-sentence
+    /// ("...West Coast crew") runs into the script: every render opened "Crew Hi, it's Jeff". The text the
+    /// encoder gets, and the one stored, always end a sentence.
+    func testAnUnfinishedTranscriptIsEndedBeforeItIsUsed() async throws {
+        var seen: [String] = []
+        let e = Encoder(), encode = fake(e)
+        _ = try await QwenVoicePrep.prepareEngineFolder(
+            voiceDir: voiceDir, masterWAV: master(seconds: 10), transcript: "Big shout to the West Coast crew ",
+            cacheDirectory: cache, transcribe: nil, limitSamples: limit,
+            encode: { wav, text in seen.append(text); return try encode(wav, text) })
+        XCTAssertEqual(seen, ["Big shout to the West Coast crew."])
+        XCTAssertEqual(try XCTUnwrap(QwenVoicePrep.storedFolder(in: voiceDir)).text, "Big shout to the West Coast crew.")
+    }
 
     func testSectionEndsAtASentenceEnd() async throws {
         let words = (0 ..< 12).map { "uno dos tres cuatro cinco seis siete ocho nueve diez once doce\($0 == 11 ? "" : ".")" }
@@ -55,6 +70,59 @@ final class QwenVoicePrepFolderTests: XCTestCase {
         let seconds = Double(try QwenVoicePrep.samples(of: try Data(contentsOf: sectionURL)).count) / 24_000
         XCTAssertLessThanOrEqual(seconds, 20.48)
         XCTAssertEqual(try XCTUnwrap(stored.derivedFrom.endSeconds) - XCTUnwrap(stored.derivedFrom.startSeconds), seconds, accuracy: 0.01)
+    }
+
+    /// The character clock puts a sentence end in the wrong pause when word lengths vary (here long words
+    /// first, short ones after), so the section kept words its transcript did not have: Bad Bunny's Spanish
+    /// section ended "en especifico." while its audio went on "Yo creo que". With a recogniser the cut whose
+    /// words match its transcript is the one stored. The fake recogniser hears one word per burst (the
+    /// master's own words, punctuation and all), as a real one hears the audio, not the transcript.
+    func testSectionAudioAndTranscriptEndTogether() async throws {
+        let long = ["extraordinariamente", "particularmente", "responsabilidades", "internacionalmente"]
+        let short = ["a", "y", "o", "si", "no", "te"]
+        var words: [String] = []
+        for i in 0 ..< 46 {
+            var w = i < 14 ? long[i % long.count] : short[i % short.count]
+            if i % 3 == 2 { w += "." }
+            words.append(w)
+        }
+        let transcript = words.joined(separator: " ")
+        let heardWords = words
+        let recognizer: @Sendable (Data) async -> String? = { wav in
+            guard let x = try? QwenVoicePrep.samples(of: wav) else { return nil }
+            return heardWords.prefix(Self.bursts(x)).joined(separator: " ")
+        }
+        let r = try await QwenVoicePrep.prepareEngineFolder(
+            voiceDir: voiceDir, masterWAV: master(seconds: 41.4), transcript: transcript, cacheDirectory: cache,
+            transcribe: recognizer, limitSamples: limit, encode: fake(Encoder()))
+        let section = try QwenVoicePrep.samples(of: try Data(contentsOf: sectionURL))
+        let stored = r.files.refText
+        XCTAssertTrue(ReferenceSection.endsSentence(stored), stored)
+        XCTAssertEqual(stored.split(separator: " ").count, Self.bursts(section), "every word the audio says is in its transcript, and no other")
+
+        // The same master without a recogniser keeps the character clock's guess: the bug, for contrast.
+        try? FileManager.default.removeItem(at: voiceDir); try? FileManager.default.removeItem(at: cache)
+        try FileManager.default.createDirectory(at: voiceDir, withIntermediateDirectories: true)
+        let guess = try await QwenVoicePrep.prepareEngineFolder(
+            voiceDir: voiceDir, masterWAV: master(seconds: 41.4), transcript: transcript, cacheDirectory: cache,
+            transcribe: nil, limitSamples: limit, encode: fake(Encoder()))
+        let guessSection = try QwenVoicePrep.samples(of: try Data(contentsOf: sectionURL))
+        XCTAssertNotEqual(guess.files.refText.split(separator: " ").count, Self.bursts(guessSection),
+                          "the fixture really does fool the character clock")
+    }
+
+    /// Speech bursts (runs of 20 ms windows above -30 dBFS) in a clip.
+    private static func bursts(_ x: [Float]) -> Int {
+        let w = 480
+        var n = 0, inBurst = false
+        for i in 0 ..< x.count / w {
+            var s: Float = 0
+            for j in (i * w) ..< ((i + 1) * w) { s += x[j] * x[j] }
+            let loud = 10 * log10(s / Float(w) + 1e-12) > -30
+            if loud && !inBurst { n += 1 }
+            inBurst = loud
+        }
+        return n
     }
 
     func testALongMasterGetsItsSectionStoredInThePack() async throws {
@@ -129,5 +197,48 @@ final class QwenVoicePrepFolderTests: XCTestCase {
         XCTAssertLessThanOrEqual(section.count, limit); XCTAssertGreaterThan(section.count, 12 * 24_000)
         let d = try XCTUnwrap(QwenVoicePrep.storedFolder(in: voiceDir)?.derivedFrom)
         XCTAssertEqual(d.sourceSha256, ReferenceSection.sha256Hex(m))
+    }
+
+    // MARK: the section's words are in the take's language
+
+    private static let spanish = (0 ..< 8).map { _ in "yo creo que no hay nada que te pueda decir, lo más complicado es por eso." }
+        .joined(separator: " ")
+    private static let englishRendering = (0 ..< 8).map { _ in "I think there is nothing that I can say to you." }
+        .joined(separator: " ")
+
+    /// 2026-10-06: Whisper with no language told decoded Bad Bunny's Spanish as English, at a plausible
+    /// rate, and that English was stored as the Spanish take's section transcript (Qwen then rendered static).
+    func testAnEnglishRenderingOfASpanishTakeIsNeverStored() async throws {
+        let e = Encoder()
+        let r = try await QwenVoicePrep.prepareEngineFolder(
+            voiceDir: voiceDir, masterWAV: master(seconds: 40), transcript: Self.spanish, cacheDirectory: cache,
+            language: "es", transcribe: { _ in Self.englishRendering }, limitSamples: limit, encode: fake(e))
+        let stored = try XCTUnwrap(QwenVoicePrep.storedFolder(in: voiceDir))
+        XCTAssertTrue(ReferenceSection.textIsPlausibleIn(language: "es", stored.text), stored.text)
+        XCTAssertFalse(stored.text.contains("nothing"), stored.text)
+        XCTAssertTrue(ReferenceSection.textIsPlausibleIn(language: "es", r.files.refText))
+    }
+
+    /// A section already stored with the wrong language (written before this check) is chosen again.
+    func testAStoredSectionInTheWrongLanguageIsReplaced() async throws {
+        let e = Encoder()
+        let m = master(seconds: 40)
+        _ = try await QwenVoicePrep.prepareEngineFolder(
+            voiceDir: voiceDir, masterWAV: m, transcript: Self.spanish, cacheDirectory: cache,
+            transcribe: { _ in Self.englishRendering }, limitSamples: limit, encode: fake(e))   // no language: old behaviour
+        XCTAssertFalse(ReferenceSection.textIsPlausibleIn(language: "es", try XCTUnwrap(QwenVoicePrep.storedFolder(in: voiceDir)).text))
+        _ = try await QwenVoicePrep.prepareEngineFolder(
+            voiceDir: voiceDir, masterWAV: m, transcript: Self.spanish, cacheDirectory: cache,
+            language: "es", transcribe: { _ in nil }, limitSamples: limit, encode: fake(e))
+        XCTAssertTrue(ReferenceSection.textIsPlausibleIn(language: "es", try XCTUnwrap(QwenVoicePrep.storedFolder(in: voiceDir)).text))
+    }
+
+    /// A master transcript that is itself in the wrong language is used for the render but not stored.
+    func testASectionInTheWrongLanguageIsNotStoredAtAll() async throws {
+        let e = Encoder()
+        _ = try await QwenVoicePrep.prepareEngineFolder(
+            voiceDir: voiceDir, masterWAV: master(seconds: 40), transcript: Self.englishRendering, cacheDirectory: cache,
+            language: "es", transcribe: { _ in nil }, limitSamples: limit, encode: fake(e))
+        XCTAssertNil(QwenVoicePrep.storedFolder(in: voiceDir))
     }
 }

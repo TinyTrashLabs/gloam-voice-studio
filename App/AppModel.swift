@@ -100,6 +100,13 @@ final class AppModel {
     var backend: BackendID {
         didSet {
             UserDefaults.standard.set(backend.rawValue, forKey: "defaultBackend")
+            // Most-recent-first engine history, so an automatic switch lands on
+            // the engine the user last chose, not an arbitrary one.
+            recentBackends = BackendID.recordingRecent(backend, in: recentBackends)
+            UserDefaults.standard.set(recentBackends.map(\.rawValue), forKey: "recentBackends")
+            // A note about an earlier automatic switch is stale once the engine
+            // moves again for any other reason.
+            if engineSwitchNote?.to != backend { engineSwitchNote = nil }
             // The API server's deps capture defaultBackend at build time — without
             // this rebuild, a running server keeps serving the OLD engine for
             // model-less requests in "Follow Studio engine" mode (bit gloam.fm on
@@ -393,8 +400,51 @@ final class AppModel {
     var selectedVoiceSlug: String? {
         didSet {
             UserDefaults.standard.set(selectedVoiceSlug, forKey: "selectedVoiceSlug")
+            if selectedVoiceSlug != oldValue { engineSwitchNote = nil }
             applyVoiceDirection()
+            if selectedVoiceSlug != oldValue { switchEngineIfVoiceNeedsIt() }
         }
+    }
+    /// Engines the user has had selected, most recent first (persisted).
+    private(set) var recentBackends: [BackendID] = []
+    /// The quiet "Switched to Qwen 0.6B for Benson" note after an automatic
+    /// engine switch; nil once the voice or engine changes again.
+    var engineSwitchNote: (from: BackendID, to: BackendID, voice: String)?
+
+    /// Engines that could speak `slug` and can be switched to right now: a
+    /// Studio engine, downloaded, affordable, and not waiting on a license ack.
+    func switchableEngines(for slug: String) -> [BackendID] {
+        let caps = voiceCapabilities(slug)
+        return BackendID.on(.studio).filter {
+            caps.supports($0) && downloads.state(for: $0) == .ready && hasSufficientRAM(for: $0)
+                && (!$0.spec.needsLicenseAck || didAck($0))
+        }
+    }
+
+    /// Picking a voice the current engine can't speak used to leave Studio on a
+    /// dead Generate button with the same warning twice. Picking the voice IS
+    /// the user's intent, so move the engine to one that speaks it: the one
+    /// they last used that can, else the pack's own baked engine, else the
+    /// bench default (`BackendID.autoSwitchTarget`). Never mid-render — a
+    /// generation or model load in flight keeps its engine, and the pack bar's
+    /// warning stays up instead. An explicit engine pick is never undone here:
+    /// this runs on voice selection only.
+    func switchEngineIfVoiceNeedsIt() {
+        guard let slug = selectedVoiceSlug, !isGenerating, !modelOpInFlight,
+              !script.isBatchRunning else { return }
+        let caps = voiceCapabilities(slug)
+        guard !caps.supports(backend) else { return }
+        let baked = Set(caps.engines.compactMap(BackendID.init(rawValue:)))
+        guard let target = BackendID.autoSwitchTarget(
+            current: backend, candidates: switchableEngines(for: slug),
+            recent: recentBackends, preRendered: baked) else { return }
+        let from = backend
+        let name = (try? voices.meta(slug).name) ?? slug
+        backend = target
+        engineSwitchNote = (from, target, name)
+        // Selection follows residency (refreshEngineStatus): load the new
+        // engine, or the still-resident old one would pull the bench back.
+        Task { await loadModel(target) }
     }
     var text = ""
     var emotion: Emotion = .neutral
@@ -731,6 +781,12 @@ final class AppModel {
         } catch {
             NSLog("[voices] fold failed: %@", String(describing: error))
         }
+        if uiTest {
+            for path in UITestMode.importPaths {
+                do { try voices.importPack(Data(contentsOf: URL(fileURLWithPath: path))) }
+                catch { NSLog("[uitest] import %@ failed: %@", path, String(describing: error)) }
+            }
+        }
         history = HistoryStore(directory: historyDir)
         downloads = ModelDownloadManager(root: StoragePaths.models, uiTest: uiTest)
         speech = SpeechManager(uiTest: uiTest)
@@ -747,6 +803,8 @@ final class AppModel {
         // creation-only; dia2 is Dialogue-only, issue #56) would leave the bench
         // pointing at an engine its own picker no longer offers — fall back.
         backend = loadedBackend.surfaces.contains(.studio) ? loadedBackend : .qwen17B
+        recentBackends = (defaults.stringArray(forKey: "recentBackends") ?? [])
+            .compactMap(BackendID.migrating(rawValue:))
         serverPort = defaults.object(forKey: "serverPort") as? Int ?? 8790
         let lanEnabled = defaults.bool(forKey: "serverLANEnabled")
         var authToken = defaults.string(forKey: "serverAuthToken") ?? ""
@@ -1245,11 +1303,15 @@ final class AppModel {
     // MARK: model residency
 
     func refreshEngineStatus() async {
-        loadedBackend = await engine.loadedBackend()
+        // A Neural Engine model sits in its own engine (shared with the API lane), so it reads as the Studio's
+        // loaded model only while it is the selected one; it never displaces a GPU model's status otherwise.
+        let neural = await neuralSpeechEngine.loadedBackend()
+        loadedBackend = neural != nil && neural == backend ? neural : await engine.loadedBackend()
         loadedChatTTS = await chatSpeechEngine.loadedBackend()
         loadedLLM = await engine.loadedLLM()
         let footprints = await engine.measuredFootprints()
             .merging(await chatSpeechEngine.measuredFootprints()) { a, _ in a }
+            .merging(await neuralSpeechEngine.measuredFootprints()) { a, _ in a }
         measuredGB = footprints.mapValues { Double($0) / 1_073_741_824 }
         // Residency DRIVES selection: what is in memory is what is selected,
         // so a picker can never name a model that isn't loaded. Without this
@@ -1291,10 +1353,18 @@ final class AppModel {
         modelOpInFlight = true
         loadingBackend = backend
         defer { modelOpInFlight = false; loadingBackend = nil }
-        await ttsResidency.willUse(engine)
-        do { try await engine.preload(backend: backend) }
+        let target = speechEngine(for: backend, default: engine)
+        if backend.speechFamily == .gpu { await ttsResidency.willUse(target) }
+        do { try await target.preload(backend: backend) }
         catch { generationError = describeAny(error) }
         await refreshEngineStatus()
+    }
+
+    /// The engine `backend` renders on from the Studio and chat: the API's Neural Engine lane for a Neural
+    /// Engine backend — one loaded Core ML model shared with the API (and its prewarm), serialized by that
+    /// engine's task chain, rendering beside GPU work — else `fallback`.
+    func speechEngine(for backend: BackendID, default fallback: GloamEngine) -> GloamEngine {
+        backend.speechFamily == .neuralEngine ? neuralSpeechEngine : fallback
     }
 
     /// Load the chat LLM into residency now, rather than waiting for the first
@@ -1373,8 +1443,69 @@ final class AppModel {
                         interleaved: Bool = false,
                         backendOverride: BackendID? = nil,
                         engineOverride: GloamEngine? = nil) async throws -> SynthesisResult {
+        let line = try await prepareLine(
+            text: text, voiceSlug: voiceSlug, emotion: emotion, expression: expression,
+            designing: designing, speed: speed,
+            backendOverride: backendOverride, engineOverride: engineOverride)
+        let backend = line.backend, engine = line.engine, request = line.request
+        let resolvedVoice = line.resolvedVoice
+        // Must precede queuing work on `engine` (see TTSResidencyPolicy's
+        // deadlock-safety contract). Not for the Neural Engine lane: the policy
+        // keeps one GPU model resident, and the ANE model is not one.
+        if backend.speechFamily == .gpu { await ttsResidency.willUse(engine) }
+        let raw = interleaved
+            ? try await engine.synthesizeInterleaved(backend: backend, request: request)
+            : try await engine.synthesize(backend: backend, request: request)
+        return await finishLine(raw, text: text, backend: backend, emotion: emotion,
+                              resolvedVoice: resolvedVoice, recordHistory: recordHistory)
+    }
+
+    /// The streaming counterpart of `synthesizeLine` (chat on a backend that
+    /// streams): the same voice resolution and request, rendered through the
+    /// engine's streaming entry point (`synthesizeStream`, or
+    /// `synthesizeStreamInterleaved` when `interleaved`), so audio can play
+    /// from the first chunk. No peak normalize — it needs the whole take — so
+    /// the caller applies only `gainDb`, the voice's trim, exactly as the API's
+    /// streamed `/v1/audio/speech` does. `talkSession` continues one
+    /// performance across calls (qwen3-0.6b-ane; see `SynthesisRequest.talkSession`).
+    func streamLine(text: String, voiceSlug: String?, emotion: Emotion = .neutral,
+                    interleaved: Bool = false,
+                    backendOverride: BackendID? = nil,
+                    engineOverride: GloamEngine? = nil,
+                    firstChunkFrames: Int? = nil,
+                    talkSession: String? = nil) async throws
+        -> (chunks: AsyncThrowingStream<SynthesisChunk, Error>, gainDb: Double)
+    {
+        let line = try await prepareLine(
+            text: text, voiceSlug: voiceSlug, emotion: emotion, expression: nil,
+            designing: false, speed: 1.0,
+            backendOverride: backendOverride, engineOverride: engineOverride)
+        var request = line.request
+        request.firstChunkFrames = firstChunkFrames
+        request.talkSession = talkSession
+        let backend = line.backend, engine = line.engine
+        if backend.speechFamily == .gpu { await ttsResidency.willUse(engine) }
+        let chunks = interleaved
+            ? await engine.synthesizeStreamInterleaved(backend: backend, request: request)
+            : await engine.synthesizeStream(backend: backend, request: request)
+        return (chunks, line.resolvedVoice.map { voices.gainDb(for: $0) } ?? 0)
+    }
+
+    private struct PreparedLine {
+        let backend: BackendID
+        let engine: GloamEngine
+        let request: SynthesisRequest
+        let resolvedVoice: String?
+    }
+
+    /// Everything `synthesizeLine` settles before it renders: the engine, the
+    /// preconditions, the voice and the request.
+    private func prepareLine(text: String, voiceSlug: String?, emotion: Emotion,
+                             expression: String?, designing: Bool, speed: Float,
+                             backendOverride: BackendID?,
+                             engineOverride: GloamEngine?) async throws -> PreparedLine {
         let backend = backendOverride ?? self.backend
-        let engine = engineOverride ?? self.engine
+        let engine = speechEngine(for: backend, default: engineOverride ?? self.engine)
         guard downloads.state(for: backend) == .ready else {
             throw AppGenerationError(
                 message: "Download the \(backend.rawValue) model in Settings → Models first.")
@@ -1406,7 +1537,7 @@ final class AppModel {
             guard voices.capabilities(slug).supports(backend) else {
                 let name = (try? voices.meta(slug).name) ?? slug
                 throw AppGenerationError(
-                    message: "\(backend.rawValue) can't speak “\(name)”. "
+                    message: "\(backend.displayName) can't speak “\(name)”. "
                         + "Switch engine, or pick a voice it can render.")
             }
         } else if !controls.presetSpeakers.isEmpty {
@@ -1434,39 +1565,53 @@ final class AppModel {
         var refPath: String?
         var refText: String?
         var resolvedVoice: String?
+        // Fish (.inlineMarker) renders emotion from the live [marker] while cloning
+        // the voice's natural take — so no acted take is chosen for it (that path
+        // is for the variant-clip backends).
+        let resolveEmotion: Emotion = backend.emotionMechanism == .inlineMarker ? .neutral : emotion
+        // The line's language: the Language control, or on Auto the text's own
+        // (a confident guess on 3+ words). It picks the take below and, on Auto,
+        // tells Qwen a non-English line's language.
+        let lineLanguage = LineLanguage.of(text, picker: language)
         // How this voice renders on this backend: baked style tensors in the
-        // pack, or the name of a preset the engine already ships. Emotion-variant
-        // slug first; `rendition` itself falls back variant → base.
+        // pack, or the name of a preset the engine already ships. The chosen
+        // take first; `rendition` itself falls back take → base.
         let rendition: VoiceRendition? = voiceSlug.flatMap { slug in
-            let variant = emotion != .neutral ? "\(slug)-\(emotion.rawValue)" : nil
-            return variant.flatMap { voices.rendition($0, engine: backend.rawValue) }
-                ?? voices.rendition(slug, engine: backend.rawValue)
+            let take = voices.chooseTake(of: slug, language: lineLanguage, style: resolveEmotion.rawValue)
+            return voices.rendition(take?.slug ?? slug, engine: backend.rawValue)
         }
         let styleURL: URL? = { if case .style(let u)? = rendition { return u }; return nil }()
         let presetSpeaker: String? = {
             if case .builtinSpeaker(let s)? = rendition { return s }; return nil
         }()
-        // Fish (.inlineMarker) renders emotion from the live [marker] while cloning
-        // the BASE voice — so resolve to the base clip, not an acted `-emotion`
-        // variant (that path is for the variant-clip backends).
-        let resolveEmotion: Emotion = backend.emotionMechanism == .inlineMarker ? .neutral : emotion
         // `.directed` (Breeze) phrases the emotion into its instruction — unless
-        // an acted `-emotion` take was found, which already performs it. Same
-        // rule as the API's `usedVariant`: never direct a performance twice.
+        // the chosen take already performs it. Same rule as the API's
+        // `usedVariant`: never direct a performance twice.
         var requestEmotion = emotion
         if let slug = voiceSlug {
-            // A neutral render in a language the voice has a take for clones that take (a bilingual
-            // voice's Spanish recording for Spanish text), same as the API.
-            let languageTake = resolveEmotion == .neutral && controls.language
-                ? voices.take(of: slug, language: language) : nil
-            if let found = languageTake ?? (try? voices.resolve(slug, emotion: resolveEmotion)) {
+            // The take for this line's language × style (docs/gvoice-format.md,
+            // "Choosing a take"): Benson's `es-excited` for a Spanish line with
+            // Excited picked, `excited` for an English one. A take picked
+            // directly (the popover lists takes) is not a voice and renders as given.
+            let chosen = voices.chooseRecordedTake(of: slug, language: lineLanguage,
+                                                   style: resolveEmotion.rawValue)
+            let found: (meta: VoiceMeta, refURL: URL)?
+            if let chosen { found = chosen.refURL.map { (chosen.meta, $0) } }
+            else { found = try? voices.get(slug) }
+            if let chosen {
+                let line = "\(slug) → \(chosen.choice.slug) (step \(chosen.choice.step.rawValue), "
+                    + "language \(lineLanguage ?? "unknown") [picker \(language)], "
+                    + "style \(resolveEmotion.rawValue), \(backend.rawValue))"
+                NSLog("[take] %@", line)
+            }
+            if let found {
                 refPath = found.refURL.path
                 refText = found.meta.refText.isEmpty ? nil : found.meta.refText
                 resolvedVoice = found.meta.slug
-                // An acted take — resolved from the emotion, or picked directly
-                // (the popover lists takes) — already performs its emotion.
+                // An acted take — chosen for the style, or picked directly —
+                // already performs its emotion.
                 if backend.emotionMechanism == .directed
-                    && (found.meta.slug != slug || found.meta.isTake) {
+                    && ((chosen?.choice.carriesStyle ?? false) || found.meta.isTake && chosen == nil) {
                     requestEmotion = .neutral
                 }
             } else if rendition == nil {
@@ -1527,7 +1672,8 @@ final class AppModel {
             // about (RequestPlanner's speakerRequired) rather than papering over.
             speaker: controls.presetSpeakers.isEmpty ? nil : presetSpeaker,
             styleURL: styleURL,
-            language: controls.language ? language : nil,
+            language: controls.language
+                ? LineLanguage.engineLanguage(picker: language, detected: lineLanguage) : nil,
             topP: controls.knobs.topP == nil ? nil : self[keyPath: sampler.topP],
             topK: controls.knobs.topK == nil ? nil : self[keyPath: sampler.topK],
             repetitionPenalty: controls.knobs.repetitionPenalty == nil ? nil
@@ -1542,12 +1688,14 @@ final class AppModel {
             referenceGuidanceOverride: backend == .breezeTTS2 ? breezeReferenceGuidance : nil,
             seed: backend == .breezeTTS2 && breezeSeedLocked ? UInt64(breezeSeed) : nil,
             dialoguePrefix: dialoguePrefix)
-        // Must precede queuing work on `engine` (see TTSResidencyPolicy's
-        // deadlock-safety contract).
-        await ttsResidency.willUse(engine)
-        let raw = interleaved
-            ? try await engine.synthesizeInterleaved(backend: backend, request: request)
-            : try await engine.synthesize(backend: backend, request: request)
+        return PreparedLine(backend: backend, engine: engine, request: request,
+                            resolvedVoice: resolvedVoice)
+    }
+
+    /// Loudness and history for a finished `synthesizeLine` render.
+    private func finishLine(_ raw: SynthesisResult, text: String, backend: BackendID,
+                            emotion: Emotion, resolvedVoice: String?,
+                            recordHistory: Bool) async -> SynthesisResult {
         recordTTSSpeed(backend: backend,
                        audioSeconds: Double(raw.samples.count) / Double(raw.sampleRate),
                        wallSeconds: raw.wallSeconds)
@@ -2054,12 +2202,15 @@ final class AppModel {
                     : SynthesisRequest(text: text, refAudioPath: refURL.path,
                                        refText: baseRefText,
                                        exaggerationOverride: expr.chatterboxExaggeration)
-                await ttsResidency.willUse(engine)
-                let raw = try await engine.synthesize(backend: baker, request: request)
+                let bakeEngine = speechEngine(for: baker, default: engine)
+                if baker.speechFamily == .gpu { await ttsResidency.willUse(bakeEngine) }
+                let raw = try await bakeEngine.synthesize(backend: baker, request: request)
                 let samples = AudioAssembler.normalizePeak(floats: raw.samples)
                 let wav = WAVEncoder.encode(pcm16: PCM16.data(from: samples), sampleRate: raw.sampleRate)
                 try voices.saveAt(slug: "\(baseSlug)-\(expr.rawValue)",
                                   name: "\(meta.name) (\(expr.label))", refWav: wav, refText: text,
+                                  provenance: VoiceLibrary.takeProvenance(origin: "generated",
+                                                                          engine: baker.rawValue),
                                   variantOf: baseSlug)
                 await refreshEngineStatus()   // model resident now — update the RAM chip
             } catch {
@@ -2183,14 +2334,22 @@ final class AppModel {
     }
 
     /// Loads the Neural Engine voice in the background and prepares the voice the API will most likely be asked
-    /// for (the server's default voice, else the selected one), so the first `qwen3-0.6b-ane` request does not
-    /// pay the ~44 s of Core ML load, voice preparation and first-call compilation. Does nothing when the model
+    /// for (the server's default voice, else the selected one), so the first `qwen3-0.6b-ane` / `qwen3-1.7b-ane`
+    /// request does not pay the ~44 s of Core ML load, voice preparation and first-call compilation. The build it
+    /// warms is the selected backend when that is a Neural Engine one, else the 0.6B, else the 1.7B (whichever
+    /// has an installed set). Does nothing when the model
     /// set is not installed, when the `prewarmNeuralSpeech` default is off, or while a warm-up is already running.
     /// Low priority, off the main actor, cancelled by `shutdownForExit`; its wall time is logged (category prewarm).
+    /// The Neural Engine backend to warm: the selected one if its set is installed, else the first installed one.
+    func neuralPrewarmBackend() -> BackendID? {
+        let order = ([backend].filter(\.isQwenANE)) + [BackendID.qwen06BANE, .qwen17BANE]
+        return order.first { QwenANEModelSet.of($0).flatMap { try? $0.resolve() } != nil }
+    }
+
     func prewarmNeuralSpeech() {
         guard neuralPrewarm == nil,
               UserDefaults.standard.object(forKey: "prewarmNeuralSpeech") as? Bool ?? true,
-              (try? QwenANEModelLocation.resolve()) != nil else { return }
+              let warmBackend = neuralPrewarmBackend() else { return }
         let candidates = [serverDefaultVoice, selectedVoiceSlug ?? ""].filter { !$0.isEmpty }
         let voices = voices, neural = neuralSpeechEngine
         neuralPrewarm = Task.detached(priority: .background) { [weak self] in
@@ -2205,7 +2364,7 @@ final class AppModel {
                 }
             }
             do {
-                try await neural.warm(backend: .qwen06BANE, request: request)
+                try await neural.warm(backend: warmBackend, request: request)
                 AppLog.prewarm.log("neural speech ready in \(String(format: "%.1f", Date().timeIntervalSince(start)), privacy: .public)s (voice \(slug ?? "none", privacy: .public))")
             } catch is CancellationError {
                 AppLog.prewarm.log("neural speech warm-up cancelled")

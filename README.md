@@ -1,6 +1,15 @@
 # Gloam Voice Studio
 
-Native macOS voice cloning studio for Apple Silicon. Fast, private synthesis on-device using MLX with optional OpenAI-compatible API server.
+Clone a voice from a few seconds of speech and hear anything read back in it, entirely on your device. No account, nothing uploaded. Native macOS voice cloning studio for Apple Silicon, built on MLX and the Neural Engine, with an optional OpenAI-compatible API server.
+
+![Gloam Voice Studio on the Mac](store/screenshots/mac/en-US/01-studio.png)
+
+| | |
+|---|---|
+| **Mac app (this repo)** | Free, no in-app purchases, [MIT license](LICENSE). [Mac App Store](https://apps.apple.com/app/id6786521434) · [gloam.fm/studio/mac](https://gloam.fm/studio/mac/) |
+| **iPhone and iPad app** | Free to download, with seven included voices. Cloning your own voice is free to try; keeping it is a one-time $2.99, with no subscription. **Closed source**, built on the open-source libraries in this repo (see below). [App Store](https://apps.apple.com/app/id6786521434) · [gloam.fm/studio](https://gloam.fm/studio/) |
+
+A voice made in one opens in the other as a `.gvoice` pack (AirDrop works).
 
 **Documentation:** [App Guide](docs/app-guide.md) · [HTTP API](docs/api.md) · [MCP Server](docs/mcp.md)
 
@@ -16,6 +25,17 @@ Gloam Voice Studio is a SwiftUI macOS app that clones voices using optimized ML 
 - **Dia2** — Two speakers in one streaming pass: a whole exchange with real turn-taking, overlaps and nonverbal tags like `(laughs)`, rather than two single-voice takes stitched together. English only, 24 kHz, Apache-2.0. Defaults to the 2B tier with a lighter 1B tier for smaller machines. Reachable over the [HTTP API](docs/api.md) as well as Script mode and Chat.
 
 Chatterbox and Chatterbox-Turbo use MIT-licensed weights. Fish S2-Pro weights are under the Fish Audio Research License; the app downloads them from HuggingFace under your own acceptance of the license terms.
+
+## The iPhone app and what is open
+
+The iPhone and iPad app is **not** open source. It is built on libraries from this repo, which it pulls in as Swift packages by URL. They are published under this repo's MIT license:
+
+- **EngineKit**: the synthesis engine and model loading.
+- **GVoiceKit**: the `.gvoice` voice-pack format, so a pack reads and writes the same on both devices.
+- **QwenANE**: Qwen3-TTS 0.6B on the Apple Neural Engine through Core ML.
+- **GloamVoiceEditing**: the shared voice-editing rules (takes, reference window, recording and render checks).
+
+The iPhone app's screens, News, summaries and the rest of its interface are closed source. Model weights keep their own licenses (see [License](#license)).
 
 ## Features
 
@@ -92,11 +112,23 @@ open build-app/Build/Products/Release/GloamVoiceStudio.app
 
 ### Package Tests
 
-The underlying EngineKit and StudioKit packages have unit test suites:
+The underlying EngineKit and StudioKit packages have unit test suites. The default run is the fast one:
 
 ```bash
 swift test
 ```
+
+Model-backed Qwen tests run only with `QWEN_ANE_MODELS` pointing at a model set (e.g.
+`~/Library/Application Support/GloamVoiceStudio/Models/qwen3-0.6b-ane`), and even then the default run keeps only
+the fast checks (pure logic, RNG parity, header/table parsing, a few frame-capped smoke renders on one shared engine).
+Full-line renders, Python/ORT parity, timing/measurement runs and the ~60 s Benson session render are opt-in with
+`QWEN_SLOW_TESTS=1`. Run the full model suite, optimised, before merging any engine change:
+
+```bash
+QWEN_SLOW_TESTS=1 QWEN_ANE_MODELS=... GLOAM_QWEN_ANE_MODELS=... swift test -c release --filter QwenANE
+```
+
+(Lux/Supertonic live tests are likewise opt-in with `ENGINEKIT_LIVE_TESTS=1`.)
 
 ### UI Tests
 

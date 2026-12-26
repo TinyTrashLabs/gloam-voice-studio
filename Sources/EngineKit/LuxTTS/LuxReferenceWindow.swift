@@ -76,37 +76,10 @@ public enum LuxReferenceWindow {
     /// signal is a spec that drifts. Shipping the audio makes the reference
     /// the pack's, not the reader's. `derivedFrom` keeps the provenance so the
     /// window is still traceable to the master it came out of.
-    public struct Rendition: Codable, Equatable, Sendable {
-        public struct DerivedFrom: Codable, Equatable, Sendable {
-            /// Pack-relative path of the master this was cut from.
-            public var audio: String?
-            public var startSeconds: Double
-            public var endSeconds: Double
-            /// Length of the master at derivation time. A master that no
-            /// longer matches has been replaced, and this window with it.
-            public var sourceSeconds: Double
-            /// How the transcript was produced: "on-device-asr", "transcript-slice"
-            /// (the master's own transcript cut to the span) or "user".
-            public var by: String?
-            /// SHA-256 of the master's bytes when the section was cut. A section
-            /// whose master no longer hashes to this is stale and is replaced.
-            /// Absent on sections written before this field existed (accepted).
-            public var sourceSha256: String?
-            public init(audio: String? = nil, startSeconds: Double, endSeconds: Double,
-                        sourceSeconds: Double, by: String? = nil, sourceSha256: String? = nil) {
-                self.audio = audio; self.startSeconds = startSeconds; self.endSeconds = endSeconds
-                self.sourceSeconds = sourceSeconds; self.by = by; self.sourceSha256 = sourceSha256
-            }
-        }
-        /// Pack-relative path of the window audio.
-        public var audio: String
-        /// Transcript of the WINDOW, not of the master.
-        public var text: String
-        public var derivedFrom: DerivedFrom?
-        public init(audio: String, text: String, derivedFrom: DerivedFrom? = nil) {
-            self.audio = audio; self.text = text; self.derivedFrom = derivedFrom
-        }
-    }
+    /// The format type lives in GVoiceKit (`ReferenceWindowRendition`) so a
+    /// client without EngineKit -- GloamVoiceEditing, the iPhone and radio
+    /// editors -- reads and writes the same JSON. Source compatible.
+    public typealias Rendition = ReferenceWindowRendition
 
     /// Where a voice's section for `engine` lives on disk, mirroring its layout
     /// inside a pack (`engines/<engine>/…` beside `source/`). VoiceLibrary
@@ -279,9 +252,11 @@ public enum LuxReferenceWindow {
     /// On-device transcription of a WAV, or nil when there is no authorized
     /// on-device recognizer or nothing was heard. The `transcribe` hook for
     /// the shared section preparation (QwenVoicePrep.prepareEngineFolder).
-    public static func transcribeWAV(_ wav: Data) async -> String? {
+    ///
+    /// `language` (BCP-47) picks the recogniser's locale; nil is en-US, as before.
+    public static func transcribeWAV(_ wav: Data, language: String? = nil) async -> String? {
         guard SFSpeechRecognizer.authorizationStatus() == .authorized,
-            let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
+            let recognizer = SFSpeechRecognizer(locale: Locale(identifier: recognizerLocale(language))),
             recognizer.isAvailable, recognizer.supportsOnDeviceRecognition
         else { return nil }
         let tmp = FileManager.default.temporaryDirectory
@@ -290,6 +265,16 @@ public enum LuxReferenceWindow {
         guard (try? wav.write(to: tmp)) != nil else { return nil }
         let text = try? await recognize(url: tmp, recognizer: recognizer)
         return (text?.isEmpty == false) ? text : nil
+    }
+
+    /// A locale Apple's recogniser has for `language`: the tag itself when it names a region ("es-MX"), else
+    /// the language's most common on-device locale; nil or unknown is en-US.
+    static func recognizerLocale(_ language: String?) -> String {
+        guard let raw = language?.replacingOccurrences(of: "_", with: "-"), !raw.isEmpty, raw.lowercased() != "auto" else { return "en-US" }
+        if raw.contains("-") { return raw }
+        let defaults = ["en": "en-US", "es": "es-US", "pt": "pt-BR", "fr": "fr-FR", "de": "de-DE", "it": "it-IT",
+                        "ja": "ja-JP", "ko": "ko-KR", "zh": "zh-CN", "ru": "ru-RU"]
+        return defaults[raw.lowercased()] ?? "en-US"
     }
 
     /// The energy-based cut: start at the first speech (lead-in silence would

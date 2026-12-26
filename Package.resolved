@@ -1,5 +1,5 @@
 {
-  "originHash" : "a9fe8cff2595a4ed9322385bdcdf6a095d7b11bcc174aec48a4fdd426e5daf33",
+  "originHash" : "02fe8d8d32ab372fd22240def0f4673df7b9d47de28f43e0fa681e39bd64f06e",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/mattt/EventSource.git",
       "state" : {
-        "revision" : "a3a85a85214caf642abaa96ae664e4c772a59f6e",
-        "version" : "1.4.1"
+        "revision" : "86b5096ac59ab46e66bd1f6377c604bc1dab0bc2",
+        "version" : "1.5.1"
       }
     },
     {
@@ -33,7 +33,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/TinyTrashLabs/mlx-audio-swift.git",
       "state" : {
-        "revision" : "cf35145d3cd02ada01d34037f6e34b2a72c4edde"
+        "revision" : "233c0d71da3dfd8d83a4b51549e1ae01c50b11b8"
       }
     },
     {
@@ -56,10 +56,10 @@
     {
       "identity" : "onnxruntime-swift-package-manager",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/microsoft/onnxruntime-swift-package-manager.git",
+      "location" : "https://github.com/TinyTrashLabs/onnxruntime-swift-package-manager.git",
       "state" : {
-        "revision" : "12ce7374c86944e1f68f3a866d10105d8357f074",
-        "version" : "1.20.0"
+        "revision" : "2f81a359a00872d609c9fcb0343b9c77b6d1b350",
+        "version" : "1.20.1"
       }
     },
     {

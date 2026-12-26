@@ -62,8 +62,10 @@ public enum GVoice {
             /// BCP-47 language of this take's audio and text ("es", "en"). Absent means unstated:
             /// a reader picking a take for a line's language falls back to `base`.
             public var language: String?
-            public init(audio: String?, text: String?, language: String? = nil) {
-                self.audio = audio; self.text = text; self.language = language
+            /// How this take is delivered (named style + optional arousal/valence). Absent = natural.
+            public var style: VoiceStyle?
+            public init(audio: String?, text: String?, language: String? = nil, style: VoiceStyle? = nil) {
+                self.audio = audio; self.text = text; self.language = language; self.style = style
             }
         }
         public var gvoice: Int
@@ -233,14 +235,14 @@ public enum GVoice {
                 let member = "source/ref\(suffix).wav"
                 entries.append((member, try Data(contentsOf: refURL)))
                 manifest.source?[key] = Manifest.Source(audio: member, text: entry.meta.refText,
-                                                         language: entry.meta.language)
+                                                         language: entry.meta.language, style: entry.meta.style)
             }
             let packHasSource = includeSource && entry.refURL != nil
             // Sorted: dictionary order varies between runs, and it decides both
             // the zip's entry order and each member list — byte-stable export.
             for (engine, files) in entry.engines.sorted(by: { $0.key < $1.key })
             where Self.shareable(engine: engine, packHasSource: packHasSource)
-                && !(engine == QwenEngineFiles.engineID && !packHasSource) {
+                && !(QwenEngineFiles.Kind.forEngine(engine) != nil && !packHasSource) {
                 // The qwen3-0.6b codes + speaker embedding clone the voice as surely as
                 // source/ does, so they stay home whenever source/ does.
 
@@ -248,8 +250,8 @@ public enum GVoice {
                 // (that is how the library stores it); in the pack it must name the suffixed members,
                 // and a section's audio path must name the suffixed ref, so a reader can verify it.
                 var rewritten: [String: Data] = [:]
-                if engine == QwenEngineFiles.engineID, key != "base",
-                   let payload = Self.stemmedQwenFolder(files: files, key: key, suffix: suffix) {
+                if let kind = QwenEngineFiles.Kind.forEngine(engine), key != "base",
+                   let payload = Self.stemmedQwenFolder(files: files, key: key, suffix: suffix, kind: kind) {
                     rewritten = payload
                 }
                 for (filename, url) in files.sorted(by: { $0.key < $1.key }) {
@@ -283,14 +285,15 @@ public enum GVoice {
     /// The pack-side bytes of a take's `engines/qwen3-0.6b/` files that differ from the library's: its
     /// `voice.json` (member names suffixed, section audio path suffixed). Keyed by pack file name; nil
     /// when the folder is not a valid prepared voice (then it is exported untouched).
-    static func stemmedQwenFolder(files: [String: URL], key: String, suffix: String) -> [String: Data]? {
+    static func stemmedQwenFolder(files: [String: URL], key: String, suffix: String,
+                                  kind: QwenEngineFiles.Kind = .qwen06) -> [String: Data]? {
         var data: [String: Data] = [:]
         for (name, url) in files {
             guard let d = try? Data(contentsOf: url), d.count <= QwenEngineFiles.maxNPYBytes else { continue }
             data[name] = d
         }
-        guard var payload = try? QwenEngineFiles.decode(files: data) else { return nil }
-        let dirPrefix = QwenEngineFiles.directory + "/"
+        guard var payload = try? QwenEngineFiles.decode(files: data, kind: kind) else { return nil }
+        let dirPrefix = kind.directory + "/"
         switch payload.derivedFrom.audio {
         case "source/ref.wav": payload.derivedFrom.audio = "source/ref\(suffix).wav"
         case dirPrefix + "ref.wav": payload.derivedFrom.audio = dirPrefix + "ref\(suffix).wav"
@@ -342,6 +345,19 @@ public enum GVoice {
     /// memory extracting a single oversized or zip-bomb-style member.
     static let maxEntries = 1000
     static let maxEntryBytes: UInt64 = 200_000_000  // 200 MB — comfortably above any real voice asset
+
+    /// A manifest's `slug` when it is already exactly a slug -- what
+    /// `Slug.slugify` would leave unchanged: lowercase a-z and 0-9 in runs
+    /// joined by single dashes. Untrusted input, so anything else (a path,
+    /// spaces, capitals, `..`) is ignored and the name decides.
+    static func packSlug(_ manifest: Manifest) -> String? {
+        guard let slug = manifest.slug, !slug.isEmpty, slug.count <= 128 else { return nil }
+        let runs = slug.split(separator: "-", omittingEmptySubsequences: false)
+        let ok = runs.allSatisfy { run in
+            !run.isEmpty && run.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber) }
+        }
+        return ok ? slug : nil
+    }
 
     /// Install a pack, returning the BASE voice's meta.
     ///
@@ -438,11 +454,25 @@ public enum GVoice {
         // Spelled out in full: a protocol requirement cannot carry default
         // arguments, so import states every field it means rather than
         // inheriting one store's idea of a default.
-        let baseMeta = try library.save(name: manifest.name, refWav: baseRef,
+        //
+        // The pack's own slug when it carries a well-formed one: the voice is
+        // installed where the pack says it lives, whatever its display name
+        // now is. A pack without one (or with one that isn't a slug) is named
+        // from its display name, as before.
+        let baseMeta: VoiceMeta
+        if let slug = packSlug(manifest) {
+            baseMeta = try library.save(slug: slug, name: manifest.name, refWav: baseRef,
                                         refText: sources["base"]?.text ?? "",
                                         provenance: manifest.provenance, engines: baseAssets,
                                         pace: manifest.pace, enginePace: manifest.enginePace,
                                         gain: manifest.gain, notes: manifest.notes)
+        } else {
+            baseMeta = try library.save(name: manifest.name, refWav: baseRef,
+                                        refText: sources["base"]?.text ?? "",
+                                        provenance: manifest.provenance, engines: baseAssets,
+                                        pace: manifest.pace, enginePace: manifest.enginePace,
+                                        gain: manifest.gain, notes: manifest.notes)
+        }
         if let persona = manifest.persona { try library.setPersona(baseMeta.slug, persona) }
         if let language = manifest.language ?? sources["base"]?.language {
             try library.setLanguage(baseMeta.slug, language)
@@ -467,6 +497,9 @@ public enum GVoice {
                                engines: assets, notes: nil)
             if let language = sources[key]?.language {
                 try library.setLanguage("\(baseMeta.slug)-\(safeKey)", language)
+            }
+            if let style = sources[key]?.style {
+                try library.setStyle("\(baseMeta.slug)-\(safeKey)", style)
             }
         }
         // Last, because the setters above (persona, avatar, languages) each bump a store's revision:

@@ -22,12 +22,17 @@ let package = Package(
         // deliberately no EngineKit, so the Furby control app (and anything
         // else) can get a voice changer without linking a TTS stack.
         .library(name: "VoiceFXKit", targets: ["VoiceFXKit"]),
-        // The voice editor, shared by the Studio app and (later) the radio app:
-        // detail/advanced screens, takes, reference window, avatar, pack share,
-        // and the pure rules behind them. Reads and writes a `VoiceLibraryStore`
-        // the host implements; app-specific work (engine render, ASR) arrives as
-        // optional `VoiceEditorCapabilities`. GVoiceKit + SwiftUI only -- no
-        // EngineKit, so it links on iOS and macOS without MLX.
+        // The shared voice-editing API every app uses (iPhone, Mac Studio,
+        // radio): the rules (recording/render checks, takes, reference window,
+        // clip import, user-facing errors), the `VoiceLibraryStore` protocol a
+        // host implements, `VoiceEditorCapabilities` and the headless models.
+        // No SwiftUI, no views: apps own their screens; behaviour lives here.
+        // GVoiceKit + Foundation/AVFoundation/Accelerate -- no EngineKit, so
+        // it links on iOS and macOS without MLX.
+        .library(name: "GloamVoiceEditing", targets: ["GloamVoiceEditing"]),
+        // Reference SwiftUI screens over GloamVoiceEditing (re-exported):
+        // detail/advanced screens, takes, reference window, avatar, pack share.
+        // An app may use them or draw its own over the same API.
         .library(name: "GloamVoiceUI", targets: ["GloamVoiceUI"]),
     ],
     dependencies: [
@@ -96,9 +101,13 @@ let package = Package(
         // cf35145 (2026-10-03) is the fork's main merging #13 (Breeze, all of
         // the above) onto 60c05fe, #14's fix for the first-word crack in
         // streamed Qwen (the decoder is primed with the ICL reference codes).
+        // 233c0d7 (2026-10-04, #16) adds part-to-part continuation for MLX
+        // Qwen (`continuing(_:previousText:previousCodes:)`, `lastGeneratedCodes`,
+        // `framesPerTextToken`), additive: the iPhone app renders a long read as
+        // one performance like QwenTalkSession.
         .package(
             url: "https://github.com/TinyTrashLabs/mlx-audio-swift.git",
-            revision: "cf35145d3cd02ada01d34037f6e34b2a72c4edde"),
+            revision: "233c0d71da3dfd8d83a4b51549e1ae01c50b11b8"),
         .package(url: "https://github.com/ml-explore/mlx-swift.git", .upToNextMajor(from: "0.30.6")),
         // Pinned to the commit that merges upstream #390 (the Gemma4 VLM
         // kvSharedOnly fix so QAT checkpoints — gemma-4-e2b/e4b — load; our own
@@ -131,8 +140,10 @@ let package = Package(
         // implementation. Without it there is no way to A/B the two on one
         // machine, and every quality question about the iOS port has to be
         // argued from measurements instead of listened to.
-        .package(url: "https://github.com/microsoft/onnxruntime-swift-package-manager.git",
-                 .upToNextMinor(from: "1.20.0")),
+        // TinyTrashLabs mirror: microsoft's repo and download.onnxruntime.ai
+        // stopped serving in 2026-11 (see the mirror's TTL-MIRROR.md).
+        .package(url: "https://github.com/TinyTrashLabs/onnxruntime-swift-package-manager.git",
+                 exact: "1.20.1"),
     ],
     targets: [
         // Header-only: vendors sherpa-onnx's c-api.h for the C struct layouts.
@@ -263,8 +274,23 @@ let package = Package(
             path: "Tests/GVoiceKitTests"
         ),
         .target(
-            name: "GloamVoiceUI",
+            name: "GloamVoiceEditing",
             dependencies: ["GVoiceKit"],
+            path: "Sources/GloamVoiceEditing",
+            exclude: ["README.md"],
+            // Swift 5 mode, as the apps that host it build: the moved code was
+            // written under it (global statics, non-Sendable captures).
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "GloamVoiceEditingTests",
+            dependencies: ["GloamVoiceEditing", "GVoiceKit"],
+            path: "Tests/GloamVoiceEditingTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "GloamVoiceUI",
+            dependencies: ["GloamVoiceEditing", "GVoiceKit"],
             path: "Sources/GloamVoiceUI",
             // Swift 5 mode, as the apps that host it build: the moved code was
             // written under it (global statics, non-Sendable captures).
@@ -272,7 +298,7 @@ let package = Package(
         ),
         .testTarget(
             name: "GloamVoiceUITests",
-            dependencies: ["GloamVoiceUI", "GVoiceKit"],
+            dependencies: ["GloamVoiceUI", "GloamVoiceEditing", "GVoiceKit"],
             path: "Tests/GloamVoiceUITests",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -320,6 +346,8 @@ let package = Package(
                 "GVoiceKit",
                 "EngineKit",
                 "VoiceFXKit",
+                // StudioVoiceEditorStore: the library as the shared editor's store.
+                "GloamVoiceEditing",
                 // Dia2 needs word timings for a conditioning clip, and the
                 // transcriber that produces them lives in SpeechKit.
                 "SpeechKit",
@@ -342,6 +370,7 @@ let package = Package(
             dependencies: [
                 "StudioKit",
                 "GVoiceKit",
+                "GloamVoiceEditing",
                 .product(name: "HummingbirdTesting", package: "hummingbird"),
             ],
             path: "Tests/StudioKitTests"

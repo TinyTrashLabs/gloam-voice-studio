@@ -92,11 +92,14 @@ public struct VoiceLibrary: Sendable {
     /// Chooses and stores, once, the sections of a voice's master for the engines that take a shorter
     /// reference (`ReferenceSections.prepare`): call after a voice is saved, imported or its master is
     /// replaced. Sections already stored for this master are kept; a replaced master invalidates the old
-    /// ones by hash. Never changes `source/`.
+    /// ones by hash. Never changes `source/`. A section written now is a change to the pack, so the
+    /// voice's `revision` is bumped (nothing written, nothing bumped).
     @discardableResult
     public func prepareSections(_ slug: String) async -> [String] {
         guard let (meta, refURL, _) = try? entry(slug), let refURL else { return [] }
-        return await ReferenceSections.prepare(referenceURL: refURL, refText: meta.refText)
+        let written = await ReferenceSections.prepare(referenceURL: refURL, refText: meta.refText)
+        if !written.isEmpty { _ = try? touchRevision(slug) }
+        return written
     }
 
     /// Prepares and stores the Qwen section of the voice and of every take (language references, emotions)
@@ -105,10 +108,14 @@ public struct VoiceLibrary: Sendable {
     @discardableResult
     public func prepareQwenSections(_ slug: String) async -> [String] {
         var done: [String] = []
-        for (_, vslug) in variantSlugs(of: slug).sorted(by: { $0.key < $1.key }) {
+        for (key, vslug) in variantSlugs(of: slug).sorted(by: { $0.key < $1.key }) {
             guard let (meta, refURL, _) = try? entry(vslug), let refURL else { continue }
-            if await ReferenceSections.prepareQwen(referenceURL: refURL, refText: meta.refText) { done.append(vslug) }
+            // A language reference is keyed by its language ("es"): its section's words are checked in it.
+            let language = ReferenceSections.language(ofTakeKey: key)
+            if await ReferenceSections.prepareQwen(referenceURL: refURL, refText: meta.refText, language: language) { done.append(vslug) }
         }
+        // A section is part of the pack: one computed now is a new version of the voice.
+        if !done.isEmpty { _ = try? touchRevision(slug) }
         return done
     }
 
@@ -126,7 +133,22 @@ public struct VoiceLibrary: Sendable {
                      enginePace: [String: Double]? = nil,
                      gain: Double? = nil,
                      notes: String? = nil) throws -> VoiceMeta {
-        let slug = try Slug.slugify(name)
+        try save(slug: try Slug.slugify(name), name: name, refWav: refWav, refText: refText,
+                 provenance: provenance, engines: engines, pace: pace, enginePace: enginePace,
+                 gain: gain, notes: notes)
+    }
+
+    /// `save(name:)` at a given slug: a pack's own (`GVoice.import`), already
+    /// checked to be a slug, so its voice keeps its address when its display
+    /// name changes. Re-checked here, the filesystem write boundary.
+    public func save(slug: String, name: String, refWav: Data?, refText: String,
+                     provenance: JSONValue? = nil,
+                     engines: [String: [String: Data]] = [:],
+                     pace: Double? = nil,
+                     enginePace: [String: Double]? = nil,
+                     gain: Double? = nil,
+                     notes: String? = nil) throws -> VoiceMeta {
+        guard (try? Slug.slugify(slug)) == slug else { throw StudioError.invalidName(slug) }
         let voiceDir = directory.appendingPathComponent(slug)
         // A take at this address counts too: a top-level folder would win the
         // address and hide it.
@@ -227,9 +249,11 @@ public struct VoiceLibrary: Sendable {
         var folders = Set(engines.keys)
         // A qwen3-0.6b folder counts only when it is complete (codes, embedding, voice.json); a half-written
         // one — or a cache without its section audio when the master is past the encoder — is not a rendition.
-        if let qwen = engines[QwenEngineFiles.engineID],
-           !(qwen[QwenEngineFiles.voiceFile] != nil && qwen["ref_codes.npy"] != nil && qwen["spk_embed.npy"] != nil) {
-            folders.remove(QwenEngineFiles.engineID)
+        for kind in QwenEngineFiles.Kind.all {
+            if let qwen = engines[kind.engineID],
+               !(qwen[QwenEngineFiles.voiceFile] != nil && qwen["ref_codes.npy"] != nil && qwen["spk_embed.npy"] != nil) {
+                folders.remove(kind.engineID)
+            }
         }
         return VoiceCapabilities(hasSource: refURL != nil,
                                  hasRefText: !meta.refText.isEmpty,
