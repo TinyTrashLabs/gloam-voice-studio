@@ -5,12 +5,39 @@ import HummingbirdTesting
 import XCTest
 @testable import StudioKit
 
+private actor DialoguePermitProbe: ModelWorkPermitting {
+    private var active = false
+    private(set) var dialogueOperations: [String] = []
+    private(set) var producerWasActive: Bool?
+
+    func withModelPermit<T: Sendable>(
+        owner: String, operation: String,
+        _ body: @Sendable () async throws -> T
+    ) async throws -> T {
+        let isDialogueLifetime = operation == "open dialogue stream" || operation == "stream dialogue"
+        if isDialogueLifetime {
+            dialogueOperations.append(operation)
+            // Make the old release/reacquire gap deterministic: generation
+            // starts after open returns but before the output-side permit wins.
+            if operation == "stream dialogue", dialogueOperations.contains("open dialogue stream") {
+                try await Task.sleep(for: .milliseconds(80))
+            }
+        }
+        active = true
+        defer { active = false }
+        return try await body()
+    }
+
+    func recordProducerStart() { producerWasActive = active }
+}
+
 /// A two-speaker model that returns a short burst, so the route can be tested
 /// without a 2B model on disk.
 private final class FakeDialogueModel: DialogueSpeechModel, @unchecked Sendable {
     /// What the route last handed the model. Static because the provider makes
     /// a fresh model per load, and the assertion is about the route.
     nonisolated(unsafe) static var lastDialogue: ProviderDialogueRequest?
+    nonisolated(unsafe) static var permitProbe: DialoguePermitProbe?
 
     let sampleRate = 24000
     let nonverbalTags = ["(laughs)", "(sighs)"]
@@ -26,21 +53,28 @@ private final class FakeDialogueModel: DialogueSpeechModel, @unchecked Sendable 
     }
 
     func openDialogueSession(_ request: ProviderDialogueRequest) throws -> any DialogueStreaming {
-        FakeDialogueSession()
+        FakeDialogueSession(probe: Self.permitProbe)
     }
 }
 
 private struct FakeDialogueSession: DialogueStreaming {
-    func append(_ lines: [String]) async {}
-    func finish() async {}
-    func cancel() async {}
-    var audio: AsyncThrowingStream<DialogueChunk, Error> {
-        AsyncThrowingStream { continuation in
+    let audio: AsyncThrowingStream<DialogueChunk, Error>
+
+    init(probe: DialoguePermitProbe?) {
+        let (audio, continuation) = AsyncThrowingStream<DialogueChunk, Error>.makeStream()
+        self.audio = audio
+        Task {
+            try? await Task.sleep(for: .milliseconds(10))
+            await probe?.recordProducerStart()
             continuation.yield(DialogueChunk(samples: [Float](repeating: 0.2, count: 240),
                                              words: []))
             continuation.finish()
         }
     }
+
+    func append(_ lines: [String]) async {}
+    func finish() async {}
+    func cancel() async {}
 }
 
 private final class FakeDialogueProvider: ModelProviding, @unchecked Sendable {
@@ -181,6 +215,28 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
                 XCTAssertTrue(bytes.count > 44)
             }
         }
+    }
+
+    func testStreamingProducerStaysInsideOneModelPermitForItsWholeLifetime() async throws {
+        let probe = DialoguePermitProbe()
+        FakeDialogueModel.permitProbe = probe
+        defer { FakeDialogueModel.permitProbe = nil }
+        deps = APIDependencies(
+            engine: GloamEngine(provider: FakeDialogueProvider()),
+            voices: VoiceLibrary(directory: dir), defaultBackend: .dia2,
+            modelWorkPermit: probe)
+        try await withDialogueApp { client in
+            let body = #"{"turns":[{"speaker":1,"text":"Hello"}],"stream":true}"#
+            try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     body: ByteBuffer(string: body)) { response in
+                XCTAssertEqual(response.status, .ok)
+                XCTAssertGreaterThan(response.body.readableBytes, 44)
+            }
+        }
+        let producerWasActive = await probe.producerWasActive
+        let operations = await probe.dialogueOperations
+        XCTAssertEqual(producerWasActive, true)
+        XCTAssertEqual(operations, ["stream dialogue"])
     }
 
     /// The sampler controls were declared on the body and on the provider

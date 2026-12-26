@@ -396,6 +396,38 @@ public actor GloamEngine {
         return try await work.value
     }
 
+    /// Generate a fixed script, closing input before consuming audio. Pass
+    /// the entire call through any app-level model admission gate.
+    public func streamFiniteDialogue(
+        backend: BackendID, request: ProviderDialogueRequest,
+        onChunk: @Sendable (DialogueChunk) throws -> Void
+    ) async throws {
+        // Bind before opening the empty session so a script that starts on
+        // speaker 2 still gets Dia2's required speaker-1 opening.
+        let binding = DialogueSpeakerBinding(script: request.script, prefixes: request.prefixes)
+        var opening = request
+        opening.script = []
+        opening.prefixes = binding.prefixes
+        let session = try await openDialogueSession(backend: backend, request: opening)
+        do {
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                await session.append(binding.script)
+                await session.finish()
+                for try await chunk in session.audio {
+                    try Task.checkCancellation()
+                    try onChunk(chunk)
+                }
+                try Task.checkCancellation()
+            } onCancel: {
+                Task { await session.cancel() }
+            }
+        } catch {
+            await session.cancel()
+            throw error
+        }
+    }
+
     public func synthesize(backend: BackendID, request: SynthesisRequest)
         async throws -> SynthesisResult
     {

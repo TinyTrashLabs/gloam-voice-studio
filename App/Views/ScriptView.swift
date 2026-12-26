@@ -44,7 +44,7 @@ struct ScriptView: View {
                 ForEach(script.session.lines) { line in
                     LineRow(line: line, playingTake: Binding(get: { player.playingID }, set: { _ in }), play: { id in
                         if let data = model.script.takeWavData(id) {
-                            player.toggle(id: id, data: data)
+                            player.toggle(id: id, data: data, focus: model.audioFocus)
                         }
                     })
                 }

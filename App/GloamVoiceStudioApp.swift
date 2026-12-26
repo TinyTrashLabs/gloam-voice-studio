@@ -16,9 +16,13 @@ struct GloamVoiceStudioApp: App {
         }
         // In UI-test mode, reset persisted UI state so tests start from a clean
         // known state regardless of what previous runs left behind.
+        let defaults = NewsLaunchOptions.defaults
         if UITestMode.isActive {
-            UserDefaults.standard.removeObject(forKey: "studioMode")
-            UserDefaults.standard.removeObject(forKey: "studioSection")
+            defaults.removeObject(forKey: "studioMode")
+            defaults.removeObject(forKey: "studioSection")
+        }
+        if let section = NewsLaunchOptions.current.section {
+            defaults.set(section.rawValue, forKey: "studioSection")
         }
     }
 
@@ -42,6 +46,7 @@ struct GloamVoiceStudioApp: App {
                 // the toolbar to the leading edge.)
                 .navigationTitle("")
         }
+        .defaultAppStorage(NewsLaunchOptions.defaults)
         .defaultSize(width: 1280, height: 860)
         .commands {
             // Version + build right under "About", so you can confirm which
@@ -62,7 +67,7 @@ struct GloamVoiceStudioApp: App {
             }
             // View → section switching, mirroring the toolbar scope control.
             CommandGroup(before: .toolbar) {
-                SectionMenuButtons()
+                SectionMenuButtons().defaultAppStorage(NewsLaunchOptions.defaults)
                 Divider()
             }
             CommandGroup(replacing: .help) {
@@ -106,10 +111,12 @@ private struct SectionMenuButtons: View {
             .keyboardShortcut("3", modifiers: .command)
         Button("Dialogue") { sectionRaw = StudioSection.dialogue.rawValue }
             .keyboardShortcut("4", modifiers: .command)
-        // ⌘5 only exists when Lab mode is on — matches the toolbar picker.
+        Button("News") { sectionRaw = StudioSection.news.rawValue }
+            .keyboardShortcut("5", modifiers: .command)
+        // ⌘6 only exists when Lab mode is on.
         if labModeEnabled {
             Button("Lab") { sectionRaw = StudioSection.lab.rawValue }
-                .keyboardShortcut("5", modifiers: .command)
+                .keyboardShortcut("6", modifiers: .command)
         }
     }
 }

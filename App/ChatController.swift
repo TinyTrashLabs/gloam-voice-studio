@@ -101,24 +101,16 @@ final class ChatController {
     private var paceDoneSeconds = 0.0
     private var paceVoiceSeconds = 0.0
 
-    // Dia2 speaks a whole reply in one streamed pass, so there is nothing to
-    // chunk: words go in as the LLM produces them and audio comes back while
-    // it is still producing. The sentence queue above stays untouched for
-    // every other backend, and is also the fallback if a session fails.
-    private var dialogueSession: (any DialogueStreaming)?
-    /// Set the moment the reply starts, before the session has finished
-    /// opening, so no delta is misrouted to the sentence queue in the gap.
+    // Dia2 speaks a whole reply in one pass. Buffer its script while the
+    // chat model owns admission, then stream audio from the speech model.
     private var dialogueActive = false
-    /// Whole words waiting to be appended, and the signal that wakes the
-    /// feeder. Kept in order: Dia2 is reading a script, not a bag of words.
-    private var dialogueOutbox: [String] = []
+    private var dialogueText = ""
     private var dialogueSignal: AsyncStream<Void>.Continuation?
-    /// Text not yet released as whole words (a partial word at the delta edge).
-    private var dialogueTail = ""
 
     init(app: AppModel, store: ChatStore) {
         self.app = app
         self.store = store
+        speech.audioFocus = app.audioFocus
         if let data = UserDefaults.standard.data(forKey: "chatSampling"),
            let decoded = try? JSONDecoder().decode(ChatSamplingSettings.self, from: data) {
             sampling = decoded
@@ -265,15 +257,12 @@ final class ChatController {
             var sawFinished = false
             do {
                 try await self.app.ensureLLMReady(self.app.chatLLM)
-                let stream = await self.app.engine.chatStream(
-                    backend: self.app.chatLLM, request: request)
+                let stream = self.app.gatedChatStream(request: request)
                 for try await event in stream {
                     switch event {
                     case .delta(let d):
                         self.streamingText += d
-                        if self.dialogueActive {
-                            self.feedDialogue(d)
-                        } else {
+                        if !self.dialogueActive {
                             self.feedLiveSentences(self.liveSegmenter.consume(d))
                         }
                     case .finished(let result):
@@ -309,7 +298,10 @@ final class ChatController {
     func setMicCapture(_ active: Bool) {
         micCaptureActive = active
         guard active else { return }
-        if liveSignal != nil {
+        if dialogueActive {
+            cancelDialogueSession()
+            liveSpeechInterrupted = true
+        } else if liveSignal != nil {
             endLiveSpeech()
             liveSpeechInterrupted = true
         }
@@ -342,7 +334,7 @@ final class ChatController {
             let result = try await app.synthesizeLine(
                 text: message.text, voiceSlug: convo.voiceSlug,
                 emotion: .neutral, speed: 1.0, recordHistory: false,
-                backendOverride: backend)
+                backendOverride: backend, workOwner: .chat)
             let wav = WAVEncoder.encode(pcm16: PCM16.data(from: result.samples),
                                         sampleRate: result.sampleRate)
             let seconds = Double(result.samples.count) / Double(result.sampleRate)
@@ -525,7 +517,10 @@ final class ChatController {
         // speakText fallback below) belongs to THIS reply — stamp it now
         // that the message exists, so finishPendingSave can attach it.
         pendingSaveMessageID = messageID
-        if liveSignal != nil {
+        if dialogueActive {
+            dialogueText = result.text
+            endDialogueSession()
+        } else if liveSignal != nil {
             // Speak-while-generating was active: queue whatever the stream
             // hadn't completed yet, then close the feed.
             let rest = liveSegmenter.finish(finalText: result.text)
@@ -886,23 +881,17 @@ final class ChatController {
                 text: text, voiceSlug: voiceSlug,
                 emotion: .neutral, speed: 1.0, recordHistory: false,
                 backendOverride: app.chatTTSBackend,
-                engineOverride: app.chatSpeechEngine)
+                engineOverride: app.chatSpeechEngine, workOwner: .chat)
         }
         return try await app.synthesizeLine(
             text: text, voiceSlug: voiceSlug,
             emotion: .neutral, speed: 1.0, recordHistory: false,
             interleaved: true,
-            backendOverride: app.chatTTSBackend)
+            backendOverride: app.chatTTSBackend, workOwner: .chat)
     }
     // MARK: - Dia2 dialogue streaming
 
-    /// Opens one streamed Dia2 pass for the whole reply. Words go in as the
-    /// LLM produces them and audio comes back while it is still producing, so
-    /// the model hears its own turn-taking instead of being restarted per
-    /// sentence.
-    ///
-    /// If the session cannot open — no model, no dialogue backend — the reply
-    /// falls back to the sentence-chunked path rather than going silent.
+    /// Opens one streamed Dia2 pass for the whole reply after token decode.
     private func startDialogueSession(voiceSlug: String, convoID: String) {
         speechTask?.cancel()
         speech.stop()
@@ -915,8 +904,7 @@ final class ChatController {
         pendingSaveBackend = nil
         pendingSaveConvoID = convoID
         pendingSaveMessageID = nil
-        dialogueOutbox.removeAll()
-        dialogueTail = ""
+        dialogueText = ""
         dialogueActive = true
         let (signals, continuation) = AsyncStream<Void>.makeStream()
         dialogueSignal = continuation
@@ -929,93 +917,59 @@ final class ChatController {
                 if self.speechGeneration == generation {
                     self.speechTask = nil
                     self.isSynthesizing = false
+                    self.dialogueActive = false
+                    self.dialogueSignal = nil
                     self.finishPendingSave()
                 }
-                self.dialogueSession = nil
-                self.dialogueActive = false
             }
+            // Waiting for the script does not occupy the global model permit.
+            for await _ in signals {}
+            guard !Task.isCancelled, self.speechGeneration == generation else { return }
+            let text = self.dialogueText.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.dialogueText = ""
+            guard !text.isEmpty else { return }
             let prefix = await self.app.dia2ChatPrefix(for: voiceSlug)
             if Task.isCancelled { return }
-            let session: any DialogueStreaming
-            do {
-                session = try await self.app.engine.openDialogueSession(
-                    backend: .dia2,
-                    request: ProviderDialogueRequest(script: [], prefixes: [prefix]))
-            } catch {
-                if error is CancellationError || Task.isCancelled { return }
-                // The reply itself is unaffected; speak it the ordinary way.
-                AppLog.chat.error(
-                    "dia2 session failed, falling back to sentences: \(String(describing: error), privacy: .public)")
-                self.dialogueActive = false
-                self.startLiveSpeech(voiceSlug: voiceSlug, convoID: convoID)
-                self.feedLiveSentences(self.liveSegmenter.consume(self.streamingText))
-                return
-            }
-            self.dialogueSession = session
             self.setSynthesizing(true, ifGeneration: generation)
-
-            // One task feeds script in order; this one plays what comes back.
-            let feeder = Task { [weak self] in
-                for await _ in signals {
-                    guard let self else { return }
-                    while !self.dialogueOutbox.isEmpty {
-                        let lines = self.dialogueOutbox
-                        self.dialogueOutbox.removeAll()
-                        await session.append(lines)
-                    }
-                }
-                guard let self else { return }
-                let rest = self.dialogueOutbox
-                self.dialogueOutbox.removeAll()
-                if !rest.isEmpty { await session.append(rest) }
-                await session.finish()
-            }
-            defer { feeder.cancel() }
-
+            let request = ProviderDialogueRequest(script: ["[S1] " + text], prefixes: [prefix])
+            var receivedAudio = false
             do {
-                for try await chunk in session.audio {
+                for try await chunk in self.app.gatedDialogueAudio(request: request, owner: .chat) {
                     if Task.isCancelled { return }
+                    receivedAudio = true
                     self.enqueueDialogueChunk(chunk)
                 }
             } catch {
                 if error is CancellationError || Task.isCancelled { return }
+                if !receivedAudio {
+                    AppLog.chat.error(
+                        "dia2 session failed, falling back to sentences: \(String(describing: error), privacy: .public)")
+                    self.dialogueActive = false
+                    let messageID = self.pendingSaveMessageID
+                    self.startLiveSpeech(voiceSlug: voiceSlug, convoID: convoID)
+                    self.pendingSaveMessageID = messageID
+                    self.feedLiveSentences(self.liveSegmenter.consume(text))
+                    self.feedLiveSentences(self.liveSegmenter.finish(finalText: text))
+                    self.endLiveSpeech()
+                    return
+                }
                 self.speechWarning = "Speech unavailable: \(self.app.describeAny(error))"
             }
             self.setSynthesizing(false, ifGeneration: generation)
         }
     }
 
-    /// Releases whole words from a delta. A partial word at the edge waits for
-    /// the next delta — half a word would be spoken as a different one.
-    private func feedDialogue(_ delta: String) {
-        dialogueTail += delta
-        guard let lastBreak = dialogueTail.lastIndex(where: { $0.isWhitespace }) else { return }
-        let ready = String(dialogueTail[..<lastBreak])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        dialogueTail = String(dialogueTail[dialogueTail.index(after: lastBreak)...])
-        guard !ready.isEmpty else { return }
-        dialogueOutbox.append("[S1] " + ready)
-        dialogueSignal?.yield(())
-    }
-
-    /// The reply is complete: flush the last partial word and close the feed.
-    /// The model still finishes speaking what it was given.
     private func endDialogueSession() {
-        guard dialogueSignal != nil else { return }
-        let tail = dialogueTail.trimmingCharacters(in: .whitespacesAndNewlines)
-        dialogueTail = ""
-        if !tail.isEmpty { dialogueOutbox.append("[S1] " + tail) }
-        dialogueSignal?.yield(())
         dialogueSignal?.finish()
         dialogueSignal = nil
     }
 
     /// Stop: the session dies where it stands, unlike `endDialogueSession`.
     private func cancelDialogueSession() {
-        guard let session = dialogueSession else { return }
-        dialogueSession = nil
+        dialogueSignal?.finish()
+        dialogueSignal = nil
+        dialogueText = ""
         dialogueActive = false
-        Task { await session.cancel() }
     }
 
     private func enqueueDialogueChunk(_ chunk: DialogueChunk) {

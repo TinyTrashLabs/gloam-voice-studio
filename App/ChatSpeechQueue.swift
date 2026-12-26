@@ -25,7 +25,10 @@ import Observation
 /// active word is estimated by playback progress, proportional to character
 /// position — close enough to follow along.
 @MainActor @Observable
-final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
+final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate, AudioFocusClient {
+    @ObservationIgnored weak var audioFocus: AudioFocusCoordinator?
+    @ObservationIgnored private var focusToken: AudioFocusToken?
+    @ObservationIgnored private var interrupted = false
     private(set) var isSpeaking = false
     /// Text of the chunk currently sounding, nil when idle.
     private(set) var nowPlayingText: String?
@@ -81,6 +84,7 @@ final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
     /// the karaoke estimate maps progress across it instead of the whole file,
     /// otherwise leading/trailing silence makes the highlight lag the voice.
     func enqueue(wav: Data, text: String? = nil, voiced: ClosedRange<Double>? = nil) {
+        guard !interrupted else { return }
         queue.append(.clip(wav: wav, text: text, voiced: voiced))
         playNextIfIdle()
     }
@@ -89,6 +93,7 @@ final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
     /// `appendStream` / `endStream`. Plays as soon as it is its turn and has audio.
     func beginStream(text: String?, sampleRate: Int) -> Int {
         nextSegmentID += 1
+        guard !interrupted else { return nextSegmentID }
         queue.append(.stream(Segment(id: nextSegmentID, text: text, sampleRate: sampleRate)))
         isSpeaking = true
         playNextIfIdle()
@@ -117,6 +122,7 @@ final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
     /// A streamed reply starts: hold playback until the pacer says it can play through.
     /// `expectedSeconds` is the reply's whole expected audio (update it with `pacingExpects`).
     func beginPacing(expectedSeconds: Double) {
+        guard !interrupted else { return }
         pacer = PlaybackPacer(tuning: .mac, expectedSeconds: expectedSeconds)
         pacingStart = .now
         initialLead = nil
@@ -145,6 +151,8 @@ final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
     }
 
     func stop() {
+        interrupted = false
+        releaseFocus()
         if pacer != nil { logPacing() }
         pacer = nil
         held = false
@@ -161,6 +169,22 @@ final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
         audioEngine?.stop()
         isSpeaking = false
         nowPlayingText = nil
+    }
+
+    func loseAudioFocus() {
+        stop()
+        // Late buffers from the old reply must not steal back focus. The
+        // next explicit reply or replay resets this through stop().
+        interrupted = true
+    }
+
+    private func takeFocus() {
+        if focusToken == nil { focusToken = audioFocus?.acquire(client: self) }
+    }
+
+    private func releaseFocus() {
+        if let focusToken { audioFocus?.release(token: focusToken) }
+        focusToken = nil
     }
 
     /// Progress through the current chunk's SPEECH (not file), 0…1, with a
@@ -208,6 +232,7 @@ final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
         if let pacer, !pacer.mayPlay(queued: queued, renderFinished: false) { return }
         held = false
         if initialLead == nil { initialLead = queued }
+        takeFocus()
         node.play()
     }
 
@@ -242,7 +267,8 @@ final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
                 queue.removeFirst()
                 guard let p = try? AVAudioPlayer(data: wav) else { continue }
                 p.delegate = self
-                p.play()
+                takeFocus()
+                guard p.play() else { releaseFocus(); continue }
                 player = p
                 nowPlayingText = text
                 voicedWindow = voiced
@@ -309,6 +335,7 @@ final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
         if held {
             releaseIfReady()
         } else if !node.isPlaying {
+            takeFocus()
             node.play()
         }
     }
@@ -363,6 +390,7 @@ final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
     }
 
     private func becameIdle() {
+        releaseFocus()
         isSpeaking = false
         nowPlayingText = nil
         voicedWindow = nil
@@ -386,9 +414,11 @@ final class ChatSpeechQueue: NSObject, AVAudioPlayerDelegate {
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer,
                                                  successfully flag: Bool) {
+        let identity = ObjectIdentifier(player)
         Task { @MainActor [weak self] in
-            self?.player = nil
-            self?.playNextIfIdle()
+            guard let self, let current = self.player, ObjectIdentifier(current) == identity else { return }
+            self.player = nil
+            self.playNextIfIdle()
         }
     }
 }

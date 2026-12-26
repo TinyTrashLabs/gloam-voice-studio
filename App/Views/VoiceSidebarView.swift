@@ -455,7 +455,7 @@ struct VoiceSidebarView: View {
 
     private func previewRef(_ voice: VoiceMeta) {
         guard let (_, refURL) = try? model.voices.get(voice.slug) else { return }
-        refPlayer.toggle(id: voice.slug, url: refURL)
+        refPlayer.toggle(id: voice.slug, url: refURL, focus: model.audioFocus)
     }
 
     private func migrateFromFolder(_ folderURL: URL) {
