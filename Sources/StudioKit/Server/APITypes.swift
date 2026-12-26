@@ -42,7 +42,7 @@ public let breezeLicenseNotice =
 /// would have shown any newly gated backend the Fish license.
 public func licenseNotice(for backend: BackendID) -> String {
     switch backend {
-    case .supertonic: supertonicLicenseNotice
+    case .supertonic, .supertonicANE: supertonicLicenseNotice
     case .breezeTTS2: breezeLicenseNotice
     default: fishLicenseNotice
     }
@@ -51,7 +51,7 @@ public func licenseNotice(for backend: BackendID) -> String {
 /// The license's name, for the acknowledgement sheet's title.
 public func licenseTitle(for backend: BackendID) -> String {
     switch backend {
-    case .supertonic: "SuperTonic — BigScience Open RAIL-M License"
+    case .supertonic, .supertonicANE: "SuperTonic — BigScience Open RAIL-M License"
     case .breezeTTS2: "Breeze TTS 2 — BreezeBlue Research and Non-Commercial License"
     default: "Fish Audio Research License"
     }
@@ -60,7 +60,7 @@ public func licenseTitle(for backend: BackendID) -> String {
 /// A few words for the Settings → Models size line.
 public func licenseSummary(for backend: BackendID) -> String {
     switch backend {
-    case .supertonic: "Open RAIL-M use restrictions"
+    case .supertonic, .supertonicANE: "Open RAIL-M use restrictions"
     case .breezeTTS2: "non-commercial license (output too)"
     default: "research/personal license"
     }
