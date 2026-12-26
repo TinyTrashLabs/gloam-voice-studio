@@ -334,6 +334,9 @@ public struct APIDependencies: Sendable {
     public let defaultLLM: LLMBackendID?
     public let log: APILog
     public let gate: RequestGate
+    /// App-wide memory-work admission, distinct from the API's bounded request
+    /// queue. The host injects one shared gate used by every app surface.
+    public let modelWorkPermit: any ModelWorkPermitting
     /// A second engine that renders only Neural Engine backends (`BackendID.speechFamily == .neuralEngine`),
     /// with its own task chain and its own gate, so a `qwen3-0.6b-ane` request and a GPU request render at
     /// the same time instead of queueing behind one another. nil = one lane: everything goes through `engine`
@@ -386,6 +389,7 @@ public struct APIDependencies: Sendable {
                 defaultLLM: LLMBackendID? = nil,
                 log: APILog = APILog(),
                 gate: RequestGate = RequestGate(maxConcurrent: 1, maxQueued: 3),
+                modelWorkPermit: any ModelWorkPermitting = ImmediateModelWorkPermit(),
                 neuralEngine: GloamEngine? = nil,
                 neuralGate: RequestGate = RequestGate(maxConcurrent: 1, maxQueued: 3),
                 defaultVoice: @escaping @Sendable () -> String = { "" },
@@ -405,6 +409,7 @@ public struct APIDependencies: Sendable {
         self.defaultLLM = defaultLLM
         self.log = log
         self.gate = gate
+        self.modelWorkPermit = modelWorkPermit
         self.neuralEngine = neuralEngine
         self.neuralGate = neuralGate
         self.defaultVoice = defaultVoice

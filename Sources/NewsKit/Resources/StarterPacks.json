@@ -1,0 +1,312 @@
+{
+  "version": 4,
+  "retired": [
+    "bbc-science",
+    "npr-science",
+    "npr-space",
+    "bbc-health",
+    "npr-health",
+    "bbc-technology",
+    "npr-technology",
+    "bbc-world",
+    "npr-world",
+    "npr-climate",
+    "bbc-business",
+    "npr-business",
+    "bbc-arts",
+    "npr-culture"
+  ],
+  "topics": [
+    {
+      "id": "science",
+      "name": "Science",
+      "sources": [
+        {
+          "id": "conversation-science",
+          "title": "The Conversation",
+          "site": "https://theconversation.com/us",
+          "feed": "https://theconversation.com/us/topics/science-1474/articles.atom",
+          "fullText": true,
+          "summaries": true,
+          "terms": "CC BY-ND 4.0; verbatim with credit+link, no edits/summaries, no systematic republishing — https://theconversation.com/us/republishing-guidelines"
+        },
+        {
+          "id": "nsf-news",
+          "title": "NSF News",
+          "site": "https://www.nsf.gov",
+          "feed": "https://www.nsf.gov/rss/rss_www_news.xml",
+          "fullText": false,
+          "summaries": true,
+          "terms": "Public domain (U.S. government work); images may differ — https://www.nsf.gov/policies/reuse.jsp"
+        },
+        {
+          "id": "usgs-news",
+          "title": "USGS",
+          "site": "https://www.usgs.gov",
+          "feed": "https://www.usgs.gov/news/national-news-release/feed",
+          "fullText": false,
+          "summaries": true,
+          "terms": "Public domain (U.S. government work) — https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits"
+        }
+      ]
+    },
+    {
+      "id": "space",
+      "name": "Space",
+      "sources": [
+        {
+          "id": "nasa",
+          "title": "NASA",
+          "site": "https://www.nasa.gov",
+          "feed": "https://www.nasa.gov/feed/",
+          "fullText": true,
+          "summaries": true,
+          "terms": "Public domain (U.S. government work); NASA bars attributing AI output to NASA, so no summaries — https://www.nasa.gov/nasa-brand-center/images-and-media/"
+        },
+        {
+          "id": "noirlab",
+          "title": "NOIRLab",
+          "site": "https://noirlab.edu",
+          "feed": "https://noirlab.edu/public/news/feed/",
+          "fullText": false,
+          "summaries": true,
+          "terms": "CC BY 4.0 (press release texts) — https://noirlab.edu/public/copyright/"
+        },
+        {
+          "id": "esa-webb",
+          "title": "ESA/Webb",
+          "site": "https://esawebb.org",
+          "feed": "https://esawebb.org/news/feed/",
+          "fullText": false,
+          "summaries": true,
+          "terms": "CC BY 4.0; no implied endorsement — https://esawebb.org/copyright/"
+        }
+      ]
+    },
+    {
+      "id": "health",
+      "name": "Health",
+      "sources": [
+        {
+          "id": "conversation-health",
+          "title": "The Conversation",
+          "site": "https://theconversation.com/us/health",
+          "feed": "https://theconversation.com/us/health/articles.atom",
+          "fullText": true,
+          "summaries": true,
+          "terms": "CC BY-ND 4.0; verbatim with credit+link, no edits/summaries — https://theconversation.com/us/republishing-guidelines"
+        },
+        {
+          "id": "kff-health-news",
+          "title": "KFF Health News",
+          "site": "https://kffhealthnews.org",
+          "feed": "https://kffhealthnews.org/feed/",
+          "fullText": true,
+          "summaries": true,
+          "terms": "CC BY-NC-ND 4.0 (for-profit outlets allowed; byline + KFF Health News credit, no edits) — https://kffhealthnews.org/syndication/"
+        },
+        {
+          "id": "fda",
+          "title": "FDA",
+          "site": "https://www.fda.gov",
+          "feed": "https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/press-releases/rss.xml",
+          "fullText": false,
+          "summaries": true,
+          "terms": "Public domain (U.S. government work) — https://www.fda.gov/about-fda/about-website/website-policies"
+        },
+        {
+          "id": "cdc-mmwr",
+          "title": "CDC MMWR",
+          "site": "https://www.cdc.gov/mmwr",
+          "feed": "https://tools.cdc.gov/api/v2/resources/media/342778.rss",
+          "fullText": false,
+          "summaries": true,
+          "terms": "Public domain, but CDC forbids changing substantive content and requires no-endorsement note — https://www.cdc.gov/other/agencymaterials.html"
+        }
+      ]
+    },
+    {
+      "id": "tech",
+      "name": "Tech",
+      "sources": [
+        {
+          "id": "conversation-tech",
+          "title": "The Conversation",
+          "site": "https://theconversation.com/us/technology",
+          "feed": "https://theconversation.com/us/technology/articles.atom",
+          "fullText": true,
+          "summaries": true,
+          "terms": "CC BY-ND 4.0; verbatim with credit+link, no edits/summaries — https://theconversation.com/us/republishing-guidelines"
+        },
+        {
+          "id": "nasa-technology",
+          "title": "NASA Technology",
+          "site": "https://www.nasa.gov/technology/",
+          "feed": "https://www.nasa.gov/technology/feed/",
+          "fullText": true,
+          "summaries": true,
+          "terms": "Public domain (U.S. government work); no AI output attributed to NASA, so no summaries — https://www.nasa.gov/nasa-brand-center/images-and-media/"
+        },
+        {
+          "id": "nist",
+          "title": "NIST",
+          "site": "https://www.nist.gov",
+          "feed": "https://www.nist.gov/news-events/news/rss.xml",
+          "fullText": false,
+          "summaries": true,
+          "terms": "Public information, may be copied unless marked copyrighted — https://www.nist.gov/oism/copyrights"
+        },
+        {
+          "id": "eff",
+          "title": "EFF",
+          "site": "https://www.eff.org",
+          "feed": "https://www.eff.org/rss/updates.xml",
+          "fullText": false,
+          "summaries": true,
+          "terms": "CC BY 4.0 (original EFF material) — https://www.eff.org/copyright"
+        }
+      ]
+    },
+    {
+      "id": "world",
+      "name": "World",
+      "sources": [
+        {
+          "id": "conversation-world",
+          "title": "The Conversation",
+          "site": "https://theconversation.com/us/world",
+          "feed": "https://theconversation.com/us/world/articles.atom",
+          "fullText": true,
+          "summaries": true,
+          "terms": "CC BY-ND 4.0; verbatim with credit+link, no edits/summaries — https://theconversation.com/us/republishing-guidelines"
+        },
+        {
+          "id": "global-voices",
+          "title": "Global Voices",
+          "site": "https://globalvoices.org",
+          "feed": "https://globalvoices.org/feed/",
+          "fullText": true,
+          "summaries": true,
+          "terms": "CC BY 3.0, commercial use allowed with credit — https://globalvoices.org/about/global-voices-attribution-policy/"
+        },
+        {
+          "id": "un-news",
+          "title": "UN News",
+          "site": "https://news.un.org",
+          "feed": "https://news.un.org/feed/subscribe/en/news/all/rss.xml",
+          "fullText": false,
+          "summaries": true,
+          "terms": "News material usable with credit to the UN — https://www.un.org/en/about-us/copyright"
+        }
+      ]
+    },
+    {
+      "id": "climate",
+      "name": "Climate",
+      "sources": [
+        {
+          "id": "nasa-earth",
+          "title": "NASA Earth",
+          "site": "https://www.nasa.gov/earth/",
+          "feed": "https://www.nasa.gov/earth/feed/",
+          "fullText": true,
+          "summaries": true,
+          "terms": "Public domain (U.S. government work); no AI output attributed to NASA, so no summaries — https://www.nasa.gov/nasa-brand-center/images-and-media/"
+        },
+        {
+          "id": "conversation-environment",
+          "title": "The Conversation",
+          "site": "https://theconversation.com/us/environment",
+          "feed": "https://theconversation.com/us/environment/articles.atom",
+          "fullText": true,
+          "summaries": true,
+          "terms": "CC BY-ND 4.0; verbatim with credit+link, no edits/summaries — https://theconversation.com/us/republishing-guidelines"
+        },
+        {
+          "id": "mongabay",
+          "title": "Mongabay",
+          "site": "https://news.mongabay.com",
+          "feed": "https://news.mongabay.com/feed/",
+          "fullText": false,
+          "summaries": true,
+          "terms": "CC BY-ND 4.0; credit + link, no edits, asks not behind paywalls — https://news.mongabay.com/copyright/creative-commons/"
+        },
+        {
+          "id": "noaa",
+          "title": "NOAA",
+          "site": "https://www.noaa.gov",
+          "feed": "https://www.noaa.gov/rss.xml",
+          "fullText": false,
+          "summaries": true,
+          "terms": "Public domain (U.S. government work); don't imply endorsement — https://repository.library.noaa.gov/"
+        }
+      ]
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "sources": [
+        {
+          "id": "conversation-business",
+          "title": "The Conversation",
+          "site": "https://theconversation.com/us/business",
+          "feed": "https://theconversation.com/us/business/articles.atom",
+          "fullText": true,
+          "summaries": true,
+          "terms": "CC BY-ND 4.0; verbatim with credit+link, no edits/summaries — https://theconversation.com/us/republishing-guidelines"
+        },
+        {
+          "id": "federal-reserve",
+          "title": "Federal Reserve",
+          "site": "https://www.federalreserve.gov",
+          "feed": "https://www.federalreserve.gov/feeds/press_all.xml",
+          "fullText": false,
+          "summaries": true,
+          "terms": "Public domain unless otherwise indicated — https://www.federalreserve.gov/disclaimer.htm"
+        },
+        {
+          "id": "bea",
+          "title": "BEA",
+          "site": "https://www.bea.gov",
+          "feed": "https://apps.bea.gov/rss/rss.xml",
+          "fullText": false,
+          "summaries": true,
+          "terms": "Public domain (U.S. government work, 17 U.S.C. §105) — https://www.bea.gov"
+        }
+      ]
+    },
+    {
+      "id": "culture",
+      "name": "Culture",
+      "sources": [
+        {
+          "id": "library-of-congress",
+          "title": "Library of Congress",
+          "site": "https://blogs.loc.gov/loc/",
+          "feed": "https://blogs.loc.gov/loc/feed/",
+          "fullText": true,
+          "summaries": true,
+          "terms": "Staff posts are U.S. government works (public domain); quoted collection items/images may differ — https://www.loc.gov/legal/"
+        },
+        {
+          "id": "folklife-today",
+          "title": "Folklife Today",
+          "site": "https://blogs.loc.gov/folklife/",
+          "feed": "https://blogs.loc.gov/folklife/feed/",
+          "fullText": true,
+          "summaries": true,
+          "terms": "Library of Congress staff blog, U.S. government work; collection items may differ — https://www.loc.gov/legal/"
+        },
+        {
+          "id": "conversation-arts",
+          "title": "The Conversation",
+          "site": "https://theconversation.com/us/arts",
+          "feed": "https://theconversation.com/us/arts/articles.atom",
+          "fullText": true,
+          "summaries": true,
+          "terms": "CC BY-ND 4.0; verbatim with credit+link, no edits/summaries — https://theconversation.com/us/republishing-guidelines"
+        }
+      ]
+    }
+  ]
+}

@@ -1266,7 +1266,7 @@ struct StudioView: View {
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(Brand.fgDim)
                 Button(player.playingID == variant.id.uuidString ? "Pause" : "Play") {
-                    player.togglePlayback(id: variant.id.uuidString, data: variant.wavData)
+                    player.togglePlayback(id: variant.id.uuidString, data: variant.wavData, focus: model.audioFocus)
                 }
                 .accessibilityIdentifier("play-\(variant.label)")
                 Button("Export…") {
@@ -1317,7 +1317,7 @@ struct StudioView: View {
                 .font(.system(.caption, design: .monospaced)).foregroundStyle(Brand.fgDim)
             Button(player.playingID == id ? "Pause" : "Play") {
                 if let url = try? model.history.wavURL(entry.id), let data = try? Data(contentsOf: url) {
-                    player.togglePlayback(id: id, data: data)
+                    player.togglePlayback(id: id, data: data, focus: model.audioFocus)
                 }
             }
         }

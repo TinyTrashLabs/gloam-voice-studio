@@ -5,6 +5,22 @@ import HummingbirdTesting
 import XCTest
 @testable import StudioKit
 
+private actor PreparationPermitProbe: ModelWorkPermitting {
+    private var active = false
+    private(set) var preparationWasActive: Bool?
+
+    func withModelPermit<T: Sendable>(
+        owner: String, operation: String,
+        _ body: @Sendable () async throws -> T
+    ) async throws -> T {
+        active = true
+        defer { active = false }
+        return try await body()
+    }
+
+    func recordPreparation() { preparationWasActive = active }
+}
+
 /// A clone model that streams three chunks (the way qwen3-0.6b-ane does), and renders the same samples whole.
 private final class ChunkedSpeechModel: SpeechModel, @unchecked Sendable {
     nonisolated(unsafe) static var lastRequest: ProviderRequest?
@@ -70,11 +86,16 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
-    private func makeDeps(llm: PacedChat? = nil) -> APIDependencies {
+    private func makeDeps(
+        llm: PacedChat? = nil,
+        permit: any ModelWorkPermitting = ImmediateModelWorkPermit(),
+        prepareTTS: @escaping @Sendable () async -> Void = {}
+    ) -> APIDependencies {
         APIDependencies(
             engine: GloamEngine(provider: provider, languageProvider: llm.map(PacedChatProvider.init)),
             voices: VoiceLibrary(directory: dir), defaultBackend: .qwen06BANE,
-            defaultLLM: llm == nil ? nil : .qwen3_1_7b)
+            defaultLLM: llm == nil ? nil : .qwen3_1_7b,
+            modelWorkPermit: permit, prepareTTS: prepareTTS)
     }
 
     private let expectedPCM = PCM16.data(from: ChunkedSpeechModel.chunks.flatMap { $0 })
@@ -121,6 +142,20 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
                 XCTAssertNotEqual(wav[4...7], Data([0xFF, 0xFF, 0xFF, 0xFF]), "the non-stream path keeps its real sizes")
             }
         }
+    }
+
+    func testResidencyPreparationRunsInsideGlobalAdmissionImmediatelyBeforeSpeech() async throws {
+        let probe = PreparationPermitProbe()
+        let deps = makeDeps(permit: probe, prepareTTS: { await probe.recordPreparation() })
+        try await Application(router: APIRouter.build(deps)).test(.router) { client in
+            try await client.execute(
+                uri: "/v1/audio/speech", method: .post, body: self.speech(""))
+            { response in
+                XCTAssertEqual(response.status, .ok)
+            }
+        }
+        let preparationWasActive = await probe.preparationWasActive
+        XCTAssertEqual(preparationWasActive, true)
     }
 
     // MARK: errors surface as statuses, not a broken 200

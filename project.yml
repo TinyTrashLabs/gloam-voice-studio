@@ -27,6 +27,8 @@ targets:
           - "mcp.md"
     dependencies:
       - package: GloamVoiceStudioPackage
+        product: NewsKit
+      - package: GloamVoiceStudioPackage
         product: EngineKit
       - package: GloamVoiceStudioPackage
         product: StudioKit
@@ -140,7 +142,17 @@ targets:
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AppIcon.icns
     scheme:
-      testTargets: [GloamVoiceStudioUITests]
+      testTargets: [GloamVoiceStudioTests, GloamVoiceStudioUITests]
+  GloamVoiceStudioTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests/GloamVoiceStudioTests]
+    dependencies:
+      - target: GloamVoiceStudio
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
   GloamVoiceStudioUITests:
     type: bundle.ui-testing
     platform: macOS

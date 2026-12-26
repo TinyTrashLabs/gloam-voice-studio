@@ -325,7 +325,7 @@ final class DialogueComposer {
                          + "its own two voices — they will change at every seam. Pick a voice "
                          + "for each speaker to keep them the same throughout.")
         }
-        let tags = Set((try? await app.engine.nonverbalTags(backend: .dia2)) ?? [])
+        let tags = Set((try? await app.loadDialogueTags(owner: .dialogue)) ?? [])
         let rate = BackendID.dia2.spec.defaultSampleRate
         var samples: [Float] = []
         let started = Date()
@@ -363,10 +363,14 @@ final class DialogueComposer {
                     seeded.seed = passSeed
                     // Must precede queuing work on `engine` (see
                     // TTSResidencyPolicy's deadlock-safety contract).
-                    await app.ttsResidency.willUse(app.engine)
-                    let chunk = try await app.engine.synthesizeDialogue(
-                        backend: .dia2,
-                        request: ProviderDialogueRequest(seeded, script: text, prefixes: pass))
+                    let providerRequest = ProviderDialogueRequest(seeded, script: text, prefixes: pass)
+                    let chunk = try await app.workGate.withPermit(
+                        owner: .dialogue, operation: "render pass \(number + 1)")
+                    {
+                        await self.app.ttsResidency.willUse(self.app.engine)
+                        return try await self.app.engine.synthesizeDialogue(
+                            backend: .dia2, request: providerRequest)
+                    }
                     levelledChunk = Loudness.leveled(chunk.samples, sampleRate: rate)
                     silent = Loudness.silentFraction(levelledChunk, sampleRate: rate)
                     guard silent > PassReport.degradedAbove, attempt < Self.collapseRetries

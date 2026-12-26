@@ -1,8 +1,7 @@
 # App Guide
 
-Gloam Voice Studio has four sections, switched in the toolbar (⌘1–⌘4):
-**Studio | Create Voice | Chat | Dialogue**. The sidebar's voice library is
-shared by all four.
+Use the toolbar or ⌘1–⌘5 to switch between Studio, Create Voice, Chat, Dialogue,
+and News. When enabled, Lab is available with ⌘6.
 
 ## Voices and the library
 
@@ -190,6 +189,18 @@ said), max padding for the beat between turns, and a keep-prefix-audio toggle
 that prepends the conditioning clips so you can hear what the model was given.
 
 Play the take, or export it as a WAV.
+
+## News
+
+Open **News** with **⌘5**. Follow a starter topic, add an RSS or Atom site, or paste a story link. News shows the outlet and distinguishes feed text from a preview. Publisher-only stories open at the source. You can search stories, sites, and your Heard library from News.
+
+Choose a 2-, 5-, or 10-minute briefing, or make an episode from an individual story. **Whole story** tries the eligible feed text or explicitly opens the article for reading. If complete text is unavailable, the episode identifies the preview or headline it can read. Eligible stories also offer 1-, 2-, and 5-minute **AI summaries** when the selected local chat model is ready. Briefings can use headlines without a chat model.
+
+In **Who reads**, assign a main voice and voices for individual topics. Every episode uses one installed speech backend that supports its assigned voices. If there is a conflict, change the assignments or install a compatible backend. **Making** shows queued and rendering jobs and offers cancel and retry. You can start playing once the first story is ready.
+
+Finished episodes land in **Heard**. Search, replay, star, or move episodes to Trash. The mini-player stays available when you switch sections. Open it for the chapter list, seeking, and playback speed. The library protects starred and unplayed episodes. It prunes eligible played episodes after 14 days or as needed within its 5 GB limit.
+
+News connects to followed sites and eligible article pages. Summaries and speech run on your Mac. Episode audio stays in the app’s private News library. Episodes are made on demand.
 
 ## Settings
 
