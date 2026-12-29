@@ -10,7 +10,9 @@ Make a SuperTonic voice from a recording: give it 20 to 40 seconds of clean spee
 
 SuperTonic on the Neural Engine: the same voices, without using the GPU (macOS 15 or later).
 
-News: follow topics and sites, and have stories read to you by the voices you choose, as a short briefing or an episode per story.
+Seven voices come with the app, the same ones as on iPhone: Benson, Billie, Dot, Jeff, Marcus, Ms. Hart and Sonny, each with a picture and five moods.
+
+News (beta): follow topics and sites, and have stories read to you by the voices you choose, as a short briefing or an episode per story.
 
 Also: see which engines can speak each voice when you edit it, delete takes in Studio, no more rushed long text on SuperTonic, faster startup, and safer handling of voice packs and the local server.
 
@@ -34,7 +36,7 @@ FEATURES
 - Single-line and full-script modes, and Dialogue for two voices in one take
 - Chat with a voice, with streaming replies you hear as they generate
 - Voice packs (.gvoice) that carry a voice's takes, persona and avatar, to share or back up
-- News: follow topics and sites, and hear stories in the voices you choose
+- News (beta): follow topics and sites, and hear stories in the voices you choose
 - On-device speech-to-text for transcription and dictation
 - Export audio for use anywhere
 - Optional local API and MCP server for other apps on your Mac

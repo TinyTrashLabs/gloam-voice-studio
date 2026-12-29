@@ -160,6 +160,14 @@ accepted. Pocket needs no transcript, so its `text` is empty. For
 is the section, `derivedFrom.audio` is `engines/qwen3-0.6b/ref.wav`,
 `startSeconds`/`endSeconds` its span, and the codes are computed FROM it.
 
+`supertonic` is the other way round. Its voice (`style.json`) is learned from the
+recording ahead of time, and learns better from 20 to 60 s than from the short read
+other engines like. So its folder MAY hold a LONGER recording than the master, as
+`ref.wav`, with its words in `voice.json`. `derivedFrom.joined` lists the pack's
+recordings it was put together from, and `sourceSha256` is still the master's hash:
+if the master has been replaced, ignore the longer recording. Renders never read it;
+it is only for making the voice again.
+
 The section is stored as **real audio**, not as offsets into the master:
 offsets would force every implementation to reproduce the cut — including its
 edge fade — sample for sample. It is written at the reference standard

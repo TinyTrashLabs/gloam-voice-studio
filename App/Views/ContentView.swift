@@ -26,23 +26,25 @@ struct ContentView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            if section == .news && geometry.size.width < 1100 {
-                NavigationStack { newsDetail(compact: true) }
-                    .toolbar { mainToolbar }
-            } else {
-                splitView
+        // The player has its own strip under everything. As a safe-area inset it covered the top of
+        // the sidebar and the News buttons.
+        VStack(spacing: 0) {
+            GeometryReader { geometry in
+                if section == .news && geometry.size.width < 1100 {
+                    NavigationStack { newsDetail(compact: true) }
+                        .toolbar { mainToolbar }
+                } else {
+                    splitView
+                }
+            }
+            if let news = model.news, let player = news.player {
+                NewsMiniPlayer(news: news, player: player)
             }
         }
         .task(id: section) {
             guard section == .news else { return }
             model.openNews()
             if let store = model.news?.store, store.needsRefresh() { await store.refreshAll() }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let news = model.news, let player = news.player {
-                NewsMiniPlayer(news: news, player: player)
-            }
         }
         .sheet(isPresented: Binding(
             get: { model.news?.showsPlayer ?? false },
@@ -212,7 +214,7 @@ struct ContentView: View {
                 Text("Create Voice").tag(StudioSection.createVoice)
                 Text("Chat").tag(StudioSection.chat)
                 Text("Dialogue").tag(StudioSection.dialogue)
-                Text("News").tag(StudioSection.news)
+                Text("News (Beta)").tag(StudioSection.news)
                 // Advanced developer surface — only offered when Lab mode is on.
                 if labModeEnabled {
                     Text("Lab").tag(StudioSection.lab)

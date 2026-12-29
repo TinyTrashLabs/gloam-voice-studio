@@ -14,6 +14,9 @@ acted emotion variants). Voices live in the sidebar:
   disclosure with a count badge.
 - **Renaming is safe**: chats, emotion variants, and selection follow the
   voice automatically.
+- **Seven voices come with the app**: Benson, Billie, Dot, Jeff, Marcus, Ms. Hart and
+  Sonny, each with a picture, five moods and Spanish. SuperTonic, Qwen, LuxTTS and
+  Pocket can speak them. Delete one and it stays deleted.
 - Import `.gvoice` packs or browse the free voice catalog from the sidebar
   header buttons.
 
@@ -206,7 +209,9 @@ that prepends the conditioning clips so you can hear what the model was given.
 
 Play the take, or export it as a WAV.
 
-## News
+## News (beta)
+
+News needs one installed speech model. The voices are already in your library, so a small model such as SuperTonic or Kokoro is enough. Dot reads until you pick someone else.
 
 Open **News** with **⌘5**. Follow a starter topic, add an RSS or Atom site, or paste a story link. News shows the outlet and distinguishes feed text from a preview. Publisher-only stories open at the source. You can search stories, sites, and your Heard library from News.
 

@@ -5,6 +5,11 @@ import XCTest
 
 @MainActor
 final class NewsPlayerTests: XCTestCase {
+    func testClockReadsLikeAPlayer() {
+        XCTAssertEqual([0, 7.9, 225, 3729, -3, .infinity].map(NewsPlayer.clock),
+                       ["0:00", "0:07", "3:45", "1:02:09", "0:00", "0:00"])
+    }
+
     func testProgressiveChapterMathAndFinalHandoffPreserveTimeline() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let heard = try HeardStore(root: root)
