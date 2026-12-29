@@ -169,4 +169,18 @@ final class LongTextChunkerTests: XCTestCase {
         let plan = ProviderRequest(text: "x", refAudioPath: "/tmp/r.wav", refText: "ref")
         XCTAssertFalse(GloamEngine.needsIdentityAnchor(plan, backend: .breezeTTS2))
     }
+
+    /// SuperTonic squeezes anything past about 30 s of speech into 30 s.
+    func testSupertonicSpeaksAParagraphInPieces() {
+        let sentence = "She had walked across half of Spain with one pair of boots and a paper map."
+        let text = Array(repeating: sentence, count: 8).joined(separator: " ")
+        let passes = GloamEngine.passes(of: ProviderRequest(text: text), backend: .supertonic).map(\.text)
+        XCTAssertGreaterThan(passes.count, 1)
+        XCTAssertEqual(passes.joined(separator: " "), text)
+        for pass in passes {
+            XCTAssertLessThanOrEqual(pass.count, 320)
+            XCTAssertTrue(pass.hasSuffix("."))
+        }
+        XCTAssertEqual(GloamEngine.passes(of: ProviderRequest(text: sentence), backend: .supertonic).count, 1)
+    }
 }

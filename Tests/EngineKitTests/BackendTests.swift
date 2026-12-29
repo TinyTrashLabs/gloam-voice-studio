@@ -449,11 +449,18 @@ final class BackendTests: XCTestCase {
         XCTAssertFalse(s.contains(.creation), "the Foundry is qwen3-design's")
     }
 
-    func testOnlyBreezeDesignsFromADirectionOrHasAPerPassCap() {
+    func testOnlyBreezeDesignsFromADirection() {
         XCTAssertTrue(BackendID.breezeTTS2.designsFromDirection)
-        XCTAssertEqual(BackendID.breezeTTS2.maxSecondsPerPass, 60)
         for backend in BackendID.allCases where backend != .breezeTTS2 {
             XCTAssertFalse(backend.designsFromDirection, backend.rawValue)
+        }
+    }
+
+    /// SuperTonic's duration model tops out near 30 s, so a longer pass is rushed.
+    func testOnlyBreezeAndSupertonicHaveAPerPassCap() {
+        XCTAssertEqual(BackendID.breezeTTS2.maxSecondsPerPass, 60)
+        XCTAssertEqual(BackendID.supertonic.maxSecondsPerPass, 36)
+        for backend in BackendID.allCases where backend != .breezeTTS2 && backend != .supertonic {
             XCTAssertNil(backend.maxSecondsPerPass, backend.rawValue)
         }
     }

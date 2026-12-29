@@ -38,7 +38,7 @@ public final class SupertonicANESpeechModel: SpeechModel, @unchecked Sendable {
     private let text: SupertonicANEText
     private let nets: [Int: Nets]
     private let styleLock = NSLock()
-    private var styles: [String: Style] = [:]
+    private var styles: [String: (style: Style, changed: Date?)] = [:]
 
     private init(directory: URL, text: SupertonicANEText, nets: [Int: Nets]) {
         self.directory = directory
@@ -181,7 +181,10 @@ public final class SupertonicANESpeechModel: SpeechModel, @unchecked Sendable {
             url = directory.appendingPathComponent("voice_styles/\(name).json")
         }
         styleLock.lock(); defer { styleLock.unlock() }
-        if let hit = styles[url.path] { return hit }
+        // A custom style can be remade in place, so its path alone doesn't identify it.
+        let changed = request.styleURL == nil ? nil
+            : (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+        if let hit = styles[url.path], hit.changed == changed { return hit.style }
         guard let data = try? Data(contentsOf: url),
               let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let ttl = Self.styleTensor(obj["style_ttl"], [1, 50, 256]),
@@ -189,7 +192,7 @@ public final class SupertonicANESpeechModel: SpeechModel, @unchecked Sendable {
             throw EngineError.generationFailed(backend: .supertonicANE, message: "no usable voice style at \(url.lastPathComponent)")
         }
         let style = Style(ttl: ttl, dp: dp)
-        styles[url.path] = style
+        styles[url.path] = (style, changed)
         return style
     }
 

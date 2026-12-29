@@ -1,4 +1,5 @@
 import AppKit
+import StudioKit
 import SwiftUI
 
 struct GloamVoiceStudioApp: App {
@@ -75,6 +76,10 @@ struct GloamVoiceStudioApp: App {
                 Link("Documentation on GitHub",
                      destination: URL(string:
                         "https://github.com/TinyTrashLabs/gloam-voice-studio/tree/main/docs")!)
+                if let iPhone = SiblingApps.all.first(where: { $0.id == "studio-iphone" }) {
+                    Link("Get the iPhone App",
+                         destination: SiblingApps.link(iPhone, campaign: .helpMenu))
+                }
             }
         }
         Window("Transcribe Audio", id: "transcribe") {

@@ -63,6 +63,10 @@ public enum BackendID: String, CaseIterable, Sendable, Codable {
     /// rate; the codec raises on mismatch.
     public static let fishCodecSampleRate = 44100
 
+    /// The pack folder (`engines/<id>/`) this backend reads. The two SuperTonic engines run the same
+    /// model, so one style file serves both.
+    public var packEngineID: String { self == .supertonicANE ? BackendID.supertonic.rawValue : rawValue }
+
     /// The silicon this backend's render runs on; see `SpeechFamily`.
     public var speechFamily: SpeechFamily { isQwenANE || self == .supertonicANE ? .neuralEngine : .gpu }
 
@@ -563,8 +567,11 @@ extension BackendID {
     public var maxSecondsPerPass: Double? {
         switch self {
         case .breezeTTS2: 60
+        // It settles a line's length before speaking and never goes much past 30 s, so a long paragraph
+        // comes out rushed. Pieces of about 290 characters keep the voice's own pace.
+        case .supertonic: 36
         case .qwen06B, .qwen06BMobile, .qwen17B, .qwenDesign, .qwenCustom,
-             .chatterboxTurbo, .fishS2Pro, .chatterbox, .kokoro, .supertonic,
+             .chatterboxTurbo, .fishS2Pro, .chatterbox, .kokoro,
              .luxTTS, .pocketTTS, .dia2: nil
         // Splits a line past its largest compiled size itself (SupertonicANESpeechModel.render).
         case .supertonicANE: nil

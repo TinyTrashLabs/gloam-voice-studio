@@ -26,23 +26,25 @@ struct ContentView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            if section == .news && geometry.size.width < 1100 {
-                NavigationStack { newsDetail(compact: true) }
-                    .toolbar { mainToolbar }
-            } else {
-                splitView
+        // The player has its own strip under everything. As a safe-area inset it covered the top of
+        // the sidebar and the News buttons.
+        VStack(spacing: 0) {
+            GeometryReader { geometry in
+                if section == .news && geometry.size.width < 1100 {
+                    NavigationStack { newsDetail(compact: true) }
+                        .toolbar { mainToolbar }
+                } else {
+                    splitView
+                }
+            }
+            if let news = model.news, let player = news.player {
+                NewsMiniPlayer(news: news, player: player)
             }
         }
         .task(id: section) {
             guard section == .news else { return }
             model.openNews()
             if let store = model.news?.store, store.needsRefresh() { await store.refreshAll() }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let news = model.news, let player = news.player {
-                NewsMiniPlayer(news: news, player: player)
-            }
         }
         .sheet(isPresented: Binding(
             get: { model.news?.showsPlayer ?? false },
@@ -212,7 +214,7 @@ struct ContentView: View {
                 Text("Create Voice").tag(StudioSection.createVoice)
                 Text("Chat").tag(StudioSection.chat)
                 Text("Dialogue").tag(StudioSection.dialogue)
-                Text("News").tag(StudioSection.news)
+                Text("News (Beta)").tag(StudioSection.news)
                 // Advanced developer surface — only offered when Lab mode is on.
                 if labModeEnabled {
                     Text("Lab").tag(StudioSection.lab)
@@ -238,6 +240,20 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 9).padding(.vertical, 2)
                 .help("Downloading \(dl.label)…")
+            }
+            if #available(macOS 26, *) { ToolbarSpacer(.fixed) }
+        }
+
+        // A SuperTonic voice being made, or just finished: it runs in the background, so it shows here.
+        if let slug = model.supertonicMaking?.slug ?? model.supertonicNotice?.slug {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    model.supertonicNotice = nil
+                    model.editingVoiceSlug = slug
+                    sectionRaw = StudioSection.createVoice.rawValue
+                } label: { supertonicChip(slug) }
+                .help("Open this voice")
+                .accessibilityIdentifier("supertonic-voice-chip")
             }
             if #available(macOS 26, *) { ToolbarSpacer(.fixed) }
         }
@@ -401,6 +417,25 @@ struct ContentView: View {
             ? "API server at http://127.0.0.1:\(model.serverPort) — OpenAI-compatible, "
               + "MCP for agents at /mcp. Open settings"
             : "API server off — open settings to enable (OpenAI-compatible API + MCP)"
+    }
+
+    @ViewBuilder private func supertonicChip(_ slug: String) -> some View {
+        let name = (try? model.voices.meta(slug).name) ?? slug
+        HStack(spacing: 6) {
+            if let making = model.supertonicMaking {
+                if let part = making.fraction { ProgressView(value: part).frame(width: 56) }
+                else { ProgressView().controlSize(.mini) }
+                Text(making.fraction.map { "Making \(name) \(Int($0 * 100))%" } ?? "Making \(name)")
+            } else if model.supertonicNotice?.ready == true {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("\(name) is ready")
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text("\(name) didn't finish")
+            }
+        }
+        .font(.system(.caption, design: .monospaced)).lineLimit(1).fixedSize()
+        .padding(.horizontal, 9).padding(.vertical, 2)
     }
 
     /// The toolbar chip: status dot + current backend name + chevron. No custom

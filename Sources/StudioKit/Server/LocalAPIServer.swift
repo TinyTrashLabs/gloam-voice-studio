@@ -31,7 +31,7 @@ public actor LocalAPIServer {
         // missed error rather than a permanent one.
         try Self.probeBindable(host: host, port: port)
         let app = Application(
-            router: APIRouter.build(deps),
+            router: APIRouter.build(deps, port: port),
             configuration: .init(address: .hostname(host, port: port)))
         serverTask = Task { try await app.runService() }
     }

@@ -35,7 +35,8 @@ final class VoiceIdentityAPITests: XCTestCase, @unchecked Sendable {
                       _ body: Any? = nil) async throws -> (status: HTTPResponse.Status, body: [String: Any]) {
         var out: (HTTPResponse.Status, [String: Any]) = (.ok, [:])
         let buffer = try body.map { ByteBuffer(data: try JSONSerialization.data(withJSONObject: $0)) }
-        try await client.execute(uri: uri, method: method, body: buffer) { resp in
+        let headers: HTTPFields = buffer == nil ? [:] : [.contentType: "application/json"]
+        try await client.execute(uri: uri, method: method, headers: headers, body: buffer) { resp in
             out = (resp.status, (try? self.json(resp.body)) ?? [:])
         }
         return out
@@ -140,7 +141,7 @@ final class VoiceIdentityAPITests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(row["revision"] as? Int, 2)
 
             // Spanish speech renders from the es take, with the language passed through.
-            try await client.execute(uri: "/v1/audio/speech", method: .post, body: ByteBuffer(string:
+            try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: ByteBuffer(string:
                 #"{"input":"hola","voice":"benson","language":"es-MX","model":"qwen3-1.7b"}"#)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -148,7 +149,7 @@ final class VoiceIdentityAPITests: XCTestCase, @unchecked Sendable {
             XCTAssertTrue(self.provider.model.last?.refAudioPath?.contains("variants/es") == true)
             XCTAssertEqual(self.provider.model.last?.language, "es-MX")
             // English (the voice's own language) keeps the voice.
-            try await client.execute(uri: "/v1/audio/speech", method: .post, body: ByteBuffer(string:
+            try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: ByteBuffer(string:
                 #"{"input":"hi","voice":"benson","language":"en","model":"qwen3-1.7b"}"#)) { _ in }
             XCTAssertEqual(self.provider.model.last?.refText, "hello there")
 
@@ -241,6 +242,7 @@ final class VoiceIdentityAPITests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(r.status, .ok, "\(r.body)")
             // Not JSON at all is still a clean 400.
             try await client.execute(uri: "/voices/import", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: "nope")) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
             }
@@ -249,7 +251,7 @@ final class VoiceIdentityAPITests: XCTestCase, @unchecked Sendable {
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": ["name": "list_voices", "arguments": ["pad": big.base64EncodedString()]],
             ] as [String: Any])
-            try await client.execute(uri: "/mcp", method: .post, body: ByteBuffer(data: rpc)) { resp in
+            try await client.execute(uri: "/mcp", method: .post, headers: [.contentType: "application/json"], body: ByteBuffer(data: rpc)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
         }
@@ -264,7 +266,7 @@ final class VoiceIdentityAPITests: XCTestCase, @unchecked Sendable {
             "params": ["name": tool, "arguments": arguments],
         ] as [String: Any])
         var out = (true, "")
-        try await client.execute(uri: "/mcp", method: .post, body: ByteBuffer(data: body)) { resp in
+        try await client.execute(uri: "/mcp", method: .post, headers: [.contentType: "application/json"], body: ByteBuffer(data: body)) { resp in
             let result = try self.json(resp.body)["result"] as? [String: Any]
             let text = (result?["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
             out = (result?["isError"] as? Bool ?? true, text)
@@ -284,7 +286,9 @@ final class VoiceIdentityAPITests: XCTestCase, @unchecked Sendable {
         try Data([7, 7, 7]).write(to: esURL)
         let pngURL = dir.appendingPathComponent("face.png")
         try makePNG().write(to: pngURL)
-        let packURL = dir.appendingPathComponent("out")
+        // Outside the library: export_voice refuses to write into Gloam's own data.
+        let packURL = FileManager.default.temporaryDirectory.appendingPathComponent("idapi-out-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: packURL.appendingPathExtension("gvoice")) }
 
         try await app().test(.router) { client in
             var r = try await self.call(client, "create_voice",

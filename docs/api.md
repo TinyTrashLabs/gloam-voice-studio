@@ -12,6 +12,25 @@ Errors are FastAPI-shaped: `{"detail": "<message>"}` with an appropriate
 status. One generation runs at a time; excess requests queue (up to 3) and
 then get `503 server busy`.
 
+**Browser protection (every mode).** Because loopback has no credential, the
+server refuses what only a web page would send, so a site open in your browser
+cannot drive it (CSRF) or read it through DNS rebinding:
+
+- `Host` must be `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` while
+  the server is loopback-only (LAN mode skips this; its token does the job).
+- A request carrying an `Origin` header is refused unless the origin is one
+  the server allows: `https://gloam.fm` and `https://gloam-app.pages.dev`
+  (the gloam.fm DJ app). `Origin: null` is refused too. So is a cross-site
+  browser request without `Origin` (`Sec-Fetch-Site: cross-site`/`same-site`).
+- A `POST` or `PATCH` with a body must send `Content-Type: application/json`
+  (a `charset` parameter is fine). An empty-bodied `POST` needs none; the
+  avatar `PUT` takes its raw image as before.
+
+Refusals are `403` (host, origin, cross-site) or `415` (content type) with
+`{"error": "<reason>"}`. Command-line and native clients (curl with
+`-H 'content-type: application/json'`, Python, URLSession, Claude Code's MCP
+client) send no `Origin` and are unaffected.
+
 ## Speech
 
 ### `POST /v1/audio/speech`
@@ -33,7 +52,7 @@ curl -s http://127.0.0.1:8790/v1/audio/speech \
 | `voice` | string | Library voice slug. With `emotion`, an acted `<voice>-<emotion>` variant clip is used when it exists. Required on cloning backends — see below |
 | `emotion` | string | `flat` \| `neutral` \| `warm` \| `excited` \| `hype` — drives the model's emotion knob, or selects an acted variant. On `breeze-tts-2` (no variant found) it is phrased into the instruction after `instruct` |
 | `exaggeration` | float 0–1 | Chatterbox emotion knob override |
-| `speed` | float | Playback-speed multiplier (time-domain; extremes shift pitch) |
+| `speed` | float | Playback-speed multiplier (time-domain; extremes shift pitch). Clamped to 0.5–2.0; `<= 0` is `400` |
 | `instruct` | string | Natural-language voice direction — required by `qwen3-design`, optional on `qwen3-custom` and `breeze-tts-2`. On `breeze-tts-2` it is honored *with* `voice` too (directs the cloned voice), and on its own it designs a voice. Omitted with a `voice` that has its own Breeze Direction (`engines/breeze-tts-2/voice.json`), that Direction and its CFG are used; send `"instruct": ""` for none |
 | `speaker` | string | Preset speaker — required by `qwen3-custom` |
 | `language` | string | Language of `input` (`es`, `es-MX`, `english`, …) on the backends that take one (`qwen3-*`, including `qwen3-0.6b-ane`; nil/`auto` = detect). A cloning request whose `voice` has a take tagged with that language (see `POST /voices/:slug/variants`) renders from that take's reference and transcript, unless `emotion` already picked a take |

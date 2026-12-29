@@ -1,3 +1,4 @@
+import CoreML
 import Foundation
 import WhisperKit
 
@@ -7,10 +8,14 @@ import WhisperKit
 /// would need its own mic pipeline and isn't worth it for dictation.
 public actor WhisperTranscriber: Transcriber {
     private let modelFolder: URL
+    private let gpuOnly: Bool
     private var whisper: WhisperKit?
 
-    public init(modelFolder: URL) {
+    /// `gpuOnly` skips the Neural Engine, which macOS spends minutes preparing the first time an app
+    /// uses the model. Worth it for one-off jobs; dictation is better off waiting once.
+    public init(modelFolder: URL, gpuOnly: Bool = false) {
         self.modelFolder = modelFolder
+        self.gpuOnly = gpuOnly
     }
 
     /// Actor-reentrant: two first-callers may race to a double init; the
@@ -21,6 +26,8 @@ public actor WhisperTranscriber: Transcriber {
             // download: false — model is already local; load: true forces loadModels().
             let config = WhisperKitConfig(
                 modelFolder: modelFolder.path,
+                computeOptions: gpuOnly
+                    ? ModelComputeOptions(audioEncoderCompute: .cpuAndGPU, textDecoderCompute: .cpuAndGPU) : nil,
                 load: true,
                 download: false
             )

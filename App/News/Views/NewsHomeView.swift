@@ -9,6 +9,10 @@ struct NewsHomeView: View {
         VStack(alignment: .leading, spacing: 22) {
             HStack {
                 Text("News").font(.newsMasthead).accessibilityAddTraits(.isHeader)
+                Text("BETA").font(.caption.weight(.semibold)).foregroundStyle(Brand.accent)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .overlay(Capsule().strokeBorder(Brand.accent.opacity(0.6)))
+                    .accessibilityLabel("Beta")
                 Spacer()
                 Button {
                     news.sheet = .paste("")
@@ -73,12 +77,16 @@ struct NewsHomeView: View {
                 Text("Headlines only. Summaries need a local chat model.")
                     .font(.callout).foregroundStyle(Brand.fgDim)
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { briefingLength; makeBriefing; briefingVoices }
-                    .fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack { briefingLength; makeBriefing }
-                    briefingVoices
+            if news.mainVoice == nil {
+                NewsNeedsModel()
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { briefingLength; makeBriefing; briefingVoices }
+                        .fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack { briefingLength; makeBriefing }
+                        briefingVoices
+                    }
                 }
             }
         }
@@ -129,6 +137,24 @@ struct NewsHomeView: View {
             Label(news.mainVoice?.name ?? "Choose voices", systemImage: "waveform")
         }
         .accessibilityIdentifier("news-briefing-voices")
+    }
+}
+
+/// Shown while no installed engine can speak any voice. The preset voices are in every library, so
+/// one download is all that's missing.
+struct NewsNeedsModel: View {
+    @AppStorage("settingsTab") private var settingsTab = SettingsTab.backends.rawValue
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("News needs a speech model to read to you. Kokoro is a small download and comes with voices.")
+                .font(.callout).foregroundStyle(Brand.fgDim)
+                .fixedSize(horizontal: false, vertical: true)
+            SettingsLink { Text("Get a Speech Model…") }
+                .buttonStyle(.borderedProminent)
+                .simultaneousGesture(TapGesture().onEnded { settingsTab = SettingsTab.backends.rawValue })
+                .accessibilityIdentifier("news-get-model")
+        }
     }
 }
 

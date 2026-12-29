@@ -1,5 +1,6 @@
 import Foundation
 import SpeechKit
+import StudioKit
 
 /// One-shot spoken-utterance capture behind the local API's `listen` tool.
 /// Opens the mic, transcribes live with the app's chosen SpeechKit engine, and
@@ -18,6 +19,10 @@ final class ListenService {
                 maxSeconds: Double,
                 silenceSeconds: Double,
                 language: String?) async throws -> String {
+        // The routes clamp already; again here because `.seconds(_:)` below traps
+        // on overflow, and this is the last stop before the microphone.
+        let (maxSeconds, silenceSeconds) = ListenLimits.clamp(maxSeconds: maxSeconds,
+                                                              silenceSeconds: silenceSeconds)
         guard await speech.ensureAuthorized() else { throw SpeechError.notAuthorized }
 
         let mic = MicCapture()

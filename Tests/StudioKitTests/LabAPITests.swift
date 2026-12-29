@@ -66,6 +66,7 @@ final class LabAPITests: XCTestCase, @unchecked Sendable {
     private func rpc(_ client: some TestClientProtocol, _ body: String) async throws -> [String: Any] {
         var result: [String: Any] = [:]
         try await client.execute(uri: "/mcp", method: .post,
+                                 headers: [.contentType: "application/json"],
                                  body: ByteBuffer(string: body)) { resp in
             XCTAssertEqual(resp.status, .ok)
             result = try JSONSerialization.jsonObject(with: Data(buffer: resp.body)) as? [String: Any] ?? [:]
@@ -145,6 +146,7 @@ final class LabAPITests: XCTestCase, @unchecked Sendable {
             // Create the group.
             var groupID = ""
             try await client.execute(uri: "/v1/lab/groups", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"heading":"Split vs single pass"}"#)) { resp in
                 XCTAssertEqual(resp.status, .ok)
                 let json = try JSONSerialization.jsonObject(with: Data(buffer: resp.body)) as? [String: Any]
@@ -154,6 +156,7 @@ final class LabAPITests: XCTestCase, @unchecked Sendable {
             // Put a clip by base64.
             let wavB64 = self.sampleWAV().base64EncodedString()
             try await client.execute(uri: "/v1/lab/clips", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"group_id":"\#(groupID)","label":"B · single","audio_b64":"\#(wavB64)"}"#)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -180,11 +183,13 @@ final class LabAPITests: XCTestCase, @unchecked Sendable {
                 XCTAssertEqual(resp.status, .serviceUnavailable)
             }
             try await client.execute(uri: "/v1/lab/groups", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"heading":"should not land"}"#)) { resp in
                 XCTAssertEqual(resp.status, .serviceUnavailable)
             }
             let wavB64 = self.sampleWAV().base64EncodedString()
             try await client.execute(uri: "/v1/lab/clips", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"group_heading":"nope","label":"A","audio_b64":"\#(wavB64)"}"#)) { resp in
                 XCTAssertEqual(resp.status, .serviceUnavailable)
             }
@@ -224,6 +229,7 @@ final class LabAPITests: XCTestCase, @unchecked Sendable {
         try await withApp { client in
             let wavB64 = self.sampleWAV().base64EncodedString()
             try await client.execute(uri: "/v1/lab/clips", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"group_id":"nope","label":"A","audio_b64":"\#(wavB64)"}"#)) { resp in
                 XCTAssertGreaterThanOrEqual(resp.status.code, 400)
                 XCTAssertLessThan(resp.status.code, 500)

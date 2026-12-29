@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import EngineKit
 // Re-exported so the rest of StudioKit -- and its dependents -- keep seeing
@@ -27,6 +28,11 @@ public struct VoiceCapabilities: Sendable, Equatable {
         self.engines = engines
     }
 
+    /// The pack holds files made for `backend`, its own or those of an engine it shares them with.
+    public func carries(_ backend: BackendID) -> Bool {
+        engines.contains(backend.rawValue) || engines.contains(backend.packEngineID)
+    }
+
     /// Whether `backend` can render this voice: a baked rendition for it, or
     /// source audio on a cloning backend (plus transcript where the engine
     /// conditions on it). qwen3-design mints voices from an instruct rather
@@ -35,7 +41,9 @@ public struct VoiceCapabilities: Sendable, Equatable {
         guard backend != .qwenDesign else { return false }
         // An engine folder the pack actually carries is what the voice works on (qwen3-0.6b only when its
         // folder is complete: section audio + codes + voice.json, see `capabilities`).
-        if engines.contains(backend.rawValue) { return backend == .qwen06B ? hasSource : true }
+        if carries(backend) {
+            return backend == .qwen06B ? hasSource : true
+        }
         // Dia2 conditions on a word-aligned prefix, not on raw audio. It used
         // to be excluded here, because a pack without the alignment cache in
         // engines/dia2/ had no prefix and would generate unconditioned — a
@@ -276,7 +284,8 @@ public struct VoiceLibrary: Sendable {
     public func rendition(_ slug: String, engine: String) -> VoiceRendition? {
         func direct(_ s: String) -> VoiceRendition? {
             guard let (_, _, engines) = try? entry(s),
-                  let files = engines[engine] else { return nil }
+                  let files = engines[engine]
+                    ?? BackendID(rawValue: engine).flatMap({ engines[$0.packEngineID] }) else { return nil }
             let sorted = files.sorted { $0.key < $1.key }
             if let voiceJSON = files["voice.json"],
                let data = try? Data(contentsOf: voiceJSON),
@@ -293,6 +302,29 @@ public struct VoiceLibrary: Sendable {
         if let found = direct(slug) { return found }
         guard let base = (try? entry(slug))?.meta.variantOf else { return nil }
         return direct(base)
+    }
+
+    /// The recording a SuperTonic voice is made from: the longer one in `engines/supertonic/`
+    /// (`ref.wav`, its words in `voice.json`) when the pack has it, else the voice's own.
+    ///
+    /// `derivedFrom.sourceSha256` names the main recording the longer one goes with. If that has
+    /// been replaced since, the longer one is somebody else's voice and is ignored.
+    public func supertonicRecording(_ slug: String) throws -> (url: URL, text: String) {
+        let (meta, refURL) = try get(slug)
+        let engines = try entry(slug).engines
+        struct Section: Decodable {
+            struct Source: Decodable { let sourceSha256: String }
+            let text: String
+            let derivedFrom: Source
+        }
+        if let files = engines[BackendID.supertonic.packEngineID], let longer = files["ref.wav"],
+           let json = files["voice.json"], let data = try? Data(contentsOf: json),
+           let section = try? JSONDecoder().decode(Section.self, from: data), !section.text.isEmpty,
+           let main = try? Data(contentsOf: refURL),
+           SHA256.hash(data: main).map({ String(format: "%02x", $0) }).joined() == section.derivedFrom.sourceSha256 {
+            return (longer, section.text)
+        }
+        return (refURL, meta.refText)
     }
 
     /// The baked style file for `engine` in `slug`'s pack (supertonic:

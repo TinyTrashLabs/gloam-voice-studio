@@ -135,6 +135,13 @@ final class NewsPlayer: NSObject, AVAudioPlayerDelegate, AudioFocusClient {
 
     func skip(_ seconds: Double) { seek(position + seconds) }
 
+    /// 0:07, 3:45, 1:02:09.
+    nonisolated static func clock(_ seconds: Double) -> String {
+        let whole = seconds.isFinite ? max(0, Int(seconds)) : 0
+        let (hours, minutes, rest) = (whole / 3600, whole / 60 % 60, whole % 60)
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, rest) : String(format: "%d:%02d", minutes, rest)
+    }
+
     func setRate(_ rate: Double) {
         guard rate.isFinite else { return }
         self.rate = max(0.75, min(2, rate))

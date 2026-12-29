@@ -15,7 +15,9 @@ import XCTest
 final class LuxBillieRenderTests: XCTestCase {
     func testRenderSeededLine() async throws {
         let env = ProcessInfo.processInfo.environment
-        let outPath = try XCTUnwrap(env["LUXMEM_BILLIE_OUT"].map { $0 }, "set TEST_RUNNER_LUXMEM_BILLIE_OUT")
+        guard let outPath = env["LUXMEM_BILLIE_OUT"] else {
+            throw XCTSkip("set TEST_RUNNER_LUXMEM_BILLIE_OUT")
+        }
         let dir = URL(fileURLWithPath: try XCTUnwrap(env["LUXTTS_WEIGHTS_DIR"]))
         let ref = try XCTUnwrap(env["LUXMEM_BILLIE_REF"])
         let refText = try XCTUnwrap(env["LUXMEM_BILLIE_REF_TEXT"])

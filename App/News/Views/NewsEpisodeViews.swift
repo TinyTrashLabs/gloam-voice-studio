@@ -154,10 +154,7 @@ struct WhoReadsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Who reads").font(.largeTitle.bold())
-            if news.voiceChoices.isEmpty {
-                Text("Install voices and a compatible speech model to make News episodes.")
-                    .foregroundStyle(.secondary)
-            }
+            if news.mainVoice == nil { NewsNeedsModel() }
             voicePicker("Main voice", selection: $news.mainVoiceChoice)
             if let requested = news.mainVoiceChoice, requested != news.mainVoice?.slug {
                 Text("The selected main voice is unavailable. Using \(news.mainVoice?.name ?? "no voice").")
@@ -206,6 +203,31 @@ struct NewsSettingsView: View {
     }
 }
 
+/// How far in, how long, and a slider to move.
+struct NewsProgress: View {
+    let player: NewsPlayer
+    let identifier: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            time(player.position, label: "Played")
+            Slider(value: Binding(get: { player.position }, set: { player.seek($0) }),
+                   in: 0...max(0.01, player.duration)) { Text("Episode position") }
+                .labelsHidden().controlSize(.small)
+                .disabled(player.duration <= 0)
+                .accessibilityIdentifier(identifier)
+            time(player.duration, label: "Length")
+        }
+    }
+
+    private func time(_ seconds: Double, label: String) -> some View {
+        Text(NewsPlayer.clock(seconds))
+            .font(.caption.monospacedDigit()).foregroundStyle(Brand.fgDim)
+            .fixedSize().accessibilityLabel(label + " " + NewsPlayer.clock(seconds))
+    }
+}
+
+/// What's playing from News, along the bottom of the window in every section.
 struct NewsMiniPlayer: View {
     let news: NewsCoordinator
     let player: NewsPlayer
@@ -234,12 +256,17 @@ struct NewsMiniPlayer: View {
                     }
                 }
                 .buttonStyle(.plain).accessibilityIdentifier("news-open-player")
-                Spacer()
+                .frame(minWidth: 140, maxWidth: 300, alignment: .leading)
+                NewsProgress(player: player, identifier: "news-mini-seek").frame(maxWidth: .infinity)
                 Button { player.skip(-15) } label: { Label("Back 15 seconds", systemImage: "gobackward.15").labelStyle(.iconOnly) }
                 Button { player.skip(15) } label: { Label("Forward 15 seconds", systemImage: "goforward.15").labelStyle(.iconOnly) }
+                Button { player.unload() } label: { Label("Close player", systemImage: "xmark").labelStyle(.iconOnly) }
+                    .buttonStyle(.borderless).help("Stop and close")
+                    .accessibilityIdentifier("news-mini-close")
             }
             .padding(.horizontal, 18).frame(minHeight: 54)
-            .background(.regularMaterial)
+            .background(Brand.ink2)
+            .overlay(alignment: .top) { Divider() }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("news-mini-player")
         }
@@ -272,9 +299,7 @@ struct NewsPlayerView: View {
                 if episode.containsAISummary { Text("Contains AI summaries").foregroundStyle(.secondary) }
                 if player.isWaiting { Text("Finishing the next story…").foregroundStyle(.secondary) }
                 if let error = player.error { Text(error).foregroundStyle(.orange) }
-                Slider(value: Binding(get: { player.position }, set: { player.seek($0) }),
-                       in: 0...max(0.01, player.duration)) { Text("Episode position") }
-                    .accessibilityIdentifier("news-player-seek")
+                NewsProgress(player: player, identifier: "news-player-seek")
                 HStack {
                     Button { player.previousChapter() } label: { Label("Previous chapter", systemImage: "backward.end.fill").labelStyle(.iconOnly) }
                     Button { player.skip(-15) } label: { Label("Back 15 seconds", systemImage: "gobackward.15").labelStyle(.iconOnly) }

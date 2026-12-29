@@ -270,9 +270,16 @@ final class NewsCoordinator {
         fixture != nil || model?.switchableEngines(for: slug).isEmpty == false
     }
 
+    /// Who reads until someone is picked: Dot, who comes with the app, on any engine that can speak
+    /// her; else a preset that comes with a small engine.
+    static let preferredReaders = ["dot", "kokoro-af-heart", "supertonic-f1"]
+
     var mainVoice: BriefingVoice? {
         let ready = voiceChoices.filter { usable($0.slug) }
-        return ready.first { $0.slug == mainVoiceChoice } ?? ready.first { $0.slug == "dot" } ?? ready.first
+        for slug in [mainVoiceChoice].compactMap({ $0 }) + Self.preferredReaders {
+            if let voice = ready.first(where: { $0.slug == slug }) { return voice }
+        }
+        return ready.first
     }
 
     func topicVoice(_ id: String) -> BriefingVoice? {

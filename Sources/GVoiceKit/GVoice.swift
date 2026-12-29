@@ -345,6 +345,39 @@ public enum GVoice {
     /// memory extracting a single oversized or zip-bomb-style member.
     static let maxEntries = 1000
     static let maxEntryBytes: UInt64 = 200_000_000  // 200 MB — comfortably above any real voice asset
+    /// `manifest.json` is a few KB in every real pack (benson's, the largest, is 6.6 KB).
+    static let maxManifestBytes: UInt64 = 1_000_000
+    /// Everything one import (or one rewrite of a pack) may inflate, in all. Real packs
+    /// are 1-12 MB uncompressed; without a total, ~1000 honest 200 MB members could be
+    /// held at once.
+    static let maxTotalBytes: UInt64 = 512_000_000
+
+    /// All three ceilings are enforced on the bytes ZIPFoundation actually inflates,
+    /// not on the sizes the zip's headers declare: those are attacker-controlled, and
+    /// a member claiming 1 byte can inflate to gigabytes (a zip bomb). The declared
+    /// size is still checked first, as a cheap early refusal.
+    final class ExtractionBudget {
+        private(set) var remaining: UInt64
+        init(_ total: UInt64 = GVoice.maxTotalBytes) { remaining = total }
+        func spend(_ bytes: UInt64) throws {
+            guard bytes <= remaining else { throw ExtractionOverflow.budget }
+            remaining -= bytes
+        }
+    }
+
+    /// The three ceilings, as one value so tests can import with small ones.
+    struct Limits {
+        var entryBytes = GVoice.maxEntryBytes
+        var manifestBytes = GVoice.maxManifestBytes
+        var totalBytes = GVoice.maxTotalBytes
+    }
+
+    enum ExtractionOverflow: Error, Equatable {
+        /// One member is (or inflates) past its own limit.
+        case entry(String)
+        /// The pack as a whole inflates past its ``ExtractionBudget``.
+        case budget
+    }
 
     /// A manifest's `slug` when it is already exactly a slug -- what
     /// `Slug.slugify` would leave unchanged: lowercase a-z and 0-9 in runs
@@ -375,7 +408,13 @@ public enum GVoice {
     /// (that ordering is attacker-controlled and must not be trusted to put
     /// "base" first).
     public static func `import`(_ data: Data, into library: some GVoicePackStore) throws -> VoiceMeta {
-        let (archive, manifest) = try open(data)
+        try `import`(data, into: library, limits: Limits())
+    }
+
+    static func `import`(_ data: Data, into library: some GVoicePackStore,
+                         limits: Limits) throws -> VoiceMeta {
+        let budget = ExtractionBudget(limits.totalBytes)
+        let (archive, manifest) = try open(data, budget: budget, manifestLimit: limits.manifestBytes)
 
         // Readers reject only versions newer than they understand (Rule:
         // additive changes never bump `gvoice`), with one floor: version 1
@@ -397,12 +436,25 @@ public enum GVoice {
         }
 
         /// nil (not throw) for a member that is missing, unsafe to normalize,
-        /// or oversized — callers treat that as "skip this one asset."
-        func readOptional(_ member: String) -> Data? {
+        /// oversized or unreadable — callers treat that as "skip this one asset."
+        /// Throws only when the pack as a whole blows the import budget. Each member
+        /// is inflated once, however many variants or engines list it.
+        var extracted: [String: Data?] = [:]
+        func readOptional(_ member: String) throws -> Data? {
             let normalized = normalizedMember(member)
+            if let cached = extracted[normalized] { return cached }
             guard let entry = archive[normalized] else { return nil }
-            guard entry.uncompressedSize <= maxEntryBytes else { return nil }
-            return try? extract(entry, from: archive)
+            let data: Data?
+            do {
+                data = try extract(entry, from: archive, limit: limits.entryBytes, budget: budget)
+            } catch ExtractionOverflow.budget {
+                throw StudioError.invalidArchive(
+                    "pack inflates past the \(limits.totalBytes / 1_000_000) MB import limit")
+            } catch {
+                data = nil
+            }
+            extracted[normalized] = .some(data)
+            return data
         }
 
         let sources = manifest.source ?? [:]
@@ -415,7 +467,7 @@ public enum GVoice {
         /// `testImportRejectsPathTraversal`); a dangling *member reference* for
         /// an otherwise-safe path just drops that one asset.
         func resolveVariant(_ key: String) throws -> (ref: Data?, assets: [String: [String: Data]]) {
-            let ref = sources[key]?.audio.flatMap(readOptional)
+            let ref = try sources[key]?.audio.flatMap(readOptional)
             var assets: [String: [String: Data]] = [:]
             for (engine, perVariant) in engines {
                 guard let members = perVariant[key] else { continue }
@@ -425,7 +477,7 @@ public enum GVoice {
                     // is already read above as the reference.
                     guard !normalizedMember(member).lowercased().hasPrefix("source/") else { continue }
                     let filename = try safeComponent((member as NSString).lastPathComponent)
-                    guard let blob = readOptional(member) else { continue }
+                    guard let blob = try readOptional(member) else { continue }
                     assets[engineID, default: [:]][unstem(filename, key: key)] = blob
                 }
             }
@@ -450,6 +502,19 @@ public enum GVoice {
                                       provenance: manifest.provenance, variantOf: voice,
                                       engines: baseAssets, notes: nil)
         }
+
+        // Every other member is read BEFORE anything is written, so a pack that
+        // blows the byte budget partway through (or has an unsafe variant key)
+        // fails whole instead of leaving a half-installed voice. Bounded by the
+        // budget, which is exactly what it is for.
+        var takes: [(key: String, safeKey: String, ref: Data?, assets: [String: [String: Data]])] = []
+        for key in keys where key != "base" {
+            let safeKey = try safeComponent(key)
+            let (ref, assets) = try resolveVariant(key)
+            guard ref != nil || !assets.isEmpty else { continue }
+            takes.append((key, safeKey, ref, assets))
+        }
+        let avatarPNG = try manifest.avatar.flatMap(readOptional)
 
         // Spelled out in full: a protocol requirement cannot carry default
         // arguments, so import states every field it means rather than
@@ -482,15 +547,11 @@ public enum GVoice {
         // oversized, or not actually a PNG means no avatar, never a failed
         // import. `readOptional` already enforces the archive-wide ceiling;
         // an image gets the much tighter one on top.
-        if let member = manifest.avatar, let png = readOptional(member),
-           png.count <= AvatarImage.maxBytes, AvatarImage.isPNG(png) {
+        if let png = avatarPNG, png.count <= AvatarImage.maxBytes, AvatarImage.isPNG(png) {
             try? library.saveAvatar(baseMeta.slug, pngData: png)
         }
 
-        for key in keys where key != "base" {
-            let safeKey = try safeComponent(key)
-            let (ref, assets) = try resolveVariant(key)
-            guard ref != nil || !assets.isEmpty else { continue }
+        for (key, safeKey, ref, assets) in takes {
             try library.saveAt(slug: "\(baseMeta.slug)-\(safeKey)", name: "\(manifest.name) \(key)",
                                refWav: ref, refText: sources[key]?.text ?? "",
                                provenance: manifest.provenance, variantOf: baseMeta.slug,
@@ -516,7 +577,9 @@ public enum GVoice {
         try open(data).manifest
     }
 
-    private static func open(_ data: Data) throws -> (archive: Archive, manifest: Manifest) {
+    private static func open(_ data: Data, budget: ExtractionBudget = ExtractionBudget(),
+                             manifestLimit: UInt64 = maxManifestBytes)
+        throws -> (archive: Archive, manifest: Manifest) {
         do {
             let archive = try Archive(data: data, accessMode: .read)
             guard archive.reduce(0, { count, _ in count + 1 }) <= maxEntries else {
@@ -525,7 +588,9 @@ public enum GVoice {
             guard let entry = archive["manifest.json"] else {
                 throw StudioError.invalidArchive("not a .gvoice pack (no manifest.json)")
             }
-            return (archive, try JSONDecoder().decode(Manifest.self, from: try extract(entry, from: archive)))
+            let manifestData = try extractManifest(entry, from: archive, limit: manifestLimit,
+                                                   budget: budget)
+            return (archive, try JSONDecoder().decode(Manifest.self, from: manifestData))
         } catch let error as StudioError {
             throw error
         } catch {
@@ -603,9 +668,30 @@ public enum GVoice {
         return out
     }
 
-    private static func extract(_ entry: Entry, from archive: Archive) throws -> Data {
+    /// One member's bytes, refusing (``ExtractionOverflow``) as soon as what is
+    /// actually inflated passes `limit` or the shared `budget` — the declared
+    /// `uncompressedSize` is checked too, but never trusted.
+    static func extract(_ entry: Entry, from archive: Archive, limit: UInt64,
+                        budget: ExtractionBudget? = nil) throws -> Data {
+        guard entry.uncompressedSize <= limit else { throw ExtractionOverflow.entry(entry.path) }
         var out = Data()
-        _ = try archive.extract(entry) { out.append($0) }
+        _ = try archive.extract(entry) { chunk in
+            let count = UInt64(chunk.count)
+            guard UInt64(out.count) + count <= limit else { throw ExtractionOverflow.entry(entry.path) }
+            try budget?.spend(count)
+            out.append(chunk)
+        }
         return out
+    }
+
+    /// `manifest.json`, capped at ``maxManifestBytes``; an oversized one is an invalid pack.
+    static func extractManifest(_ entry: Entry, from archive: Archive,
+                                limit: UInt64 = maxManifestBytes,
+                                budget: ExtractionBudget? = nil) throws -> Data {
+        do {
+            return try extract(entry, from: archive, limit: limit, budget: budget)
+        } catch is ExtractionOverflow {
+            throw StudioError.invalidArchive("manifest.json is larger than \(limit) bytes")
+        }
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 import StudioKit
 
-/// The paid apps this engine powers, as a list of rows.
+/// The other apps this engine powers, as a list of rows.
 ///
 /// One view for all three placements so the copy and the link-building can't
 /// drift between them; the campaign token is what distinguishes a click here
@@ -48,7 +48,9 @@ struct SiblingAppsFootnote: View {
         HStack(spacing: 4) {
             Text("This engine also powers").foregroundStyle(Brand.fgFaint)
             ForEach(Array(SiblingApps.all.enumerated()), id: \.element.id) { index, app in
-                if index > 0 { Text("and").foregroundStyle(Brand.fgFaint) }
+                if index > 0 {
+                    Text(index == SiblingApps.all.count - 1 ? "and" : "·").foregroundStyle(Brand.fgFaint)
+                }
                 Link(app.name, destination: SiblingApps.link(app, campaign: campaign))
                     .foregroundStyle(Brand.accent)
                     .accessibilityIdentifier("sibling-app-\(app.id)")

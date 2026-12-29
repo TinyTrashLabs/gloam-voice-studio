@@ -32,9 +32,11 @@ final class ServerResidencyTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let create = #"{"name":"Cruz","refAudio":"AAEC","refText":"hi"}"#
             try await client.execute(uri: "/voices", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: create)) { _ in }
             let speech = #"{"input":"hello","model":"chatterbox-turbo","voice":"cruz"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: speech)) { response in
                 XCTAssertEqual(response.status, .ok)
             }
@@ -49,6 +51,7 @@ final class ServerResidencyTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let create = #"{"name":"Cruz","refAudio":"AAEC","refText":"hi"}"#
             try await client.execute(uri: "/voices", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: create)) { _ in }
             let rpc = #"""
             {"jsonrpc":"2.0","id":1,"method":"tools/call",
