@@ -6,7 +6,7 @@ final class BackendTests: XCTestCase {
         XCTAssertEqual(BackendID.chatterbox.rawValue, "chatterbox")
         XCTAssertEqual(BackendID.chatterboxTurbo.rawValue, "chatterbox-turbo")
         XCTAssertEqual(BackendID.fishS2Pro.rawValue, "fish-s2-pro")
-        XCTAssertEqual(BackendID.allCases.count, 16)
+        XCTAssertEqual(BackendID.allCases.count, 17)
     }
 
     func testQwenBackendRawValues() {
@@ -14,7 +14,7 @@ final class BackendTests: XCTestCase {
         XCTAssertEqual(BackendID.qwen17B.rawValue, "qwen3-1.7b")
         XCTAssertEqual(BackendID.qwenDesign.rawValue, "qwen3-design")
         XCTAssertEqual(BackendID.qwenCustom.rawValue, "qwen3-custom")
-        XCTAssertEqual(BackendID.allCases.count, 16)
+        XCTAssertEqual(BackendID.allCases.count, 17)
     }
 
     func testQwenFamilyFlag() {
@@ -189,7 +189,7 @@ final class BackendTests: XCTestCase {
 
     func testKokoroRawValue() {
         XCTAssertEqual(BackendID.kokoro.rawValue, "kokoro")
-        XCTAssertEqual(BackendID.allCases.count, 16)
+        XCTAssertEqual(BackendID.allCases.count, 17)
     }
 
     func testKokoroSpec() {
@@ -449,11 +449,18 @@ final class BackendTests: XCTestCase {
         XCTAssertFalse(s.contains(.creation), "the Foundry is qwen3-design's")
     }
 
-    func testOnlyBreezeDesignsFromADirectionOrHasAPerPassCap() {
+    func testOnlyBreezeDesignsFromADirection() {
         XCTAssertTrue(BackendID.breezeTTS2.designsFromDirection)
-        XCTAssertEqual(BackendID.breezeTTS2.maxSecondsPerPass, 60)
         for backend in BackendID.allCases where backend != .breezeTTS2 {
             XCTAssertFalse(backend.designsFromDirection, backend.rawValue)
+        }
+    }
+
+    /// SuperTonic's duration model tops out near 30 s, so a longer pass is rushed.
+    func testOnlyBreezeAndSupertonicHaveAPerPassCap() {
+        XCTAssertEqual(BackendID.breezeTTS2.maxSecondsPerPass, 60)
+        XCTAssertEqual(BackendID.supertonic.maxSecondsPerPass, 36)
+        for backend in BackendID.allCases where backend != .breezeTTS2 && backend != .supertonic {
             XCTAssertNil(backend.maxSecondsPerPass, backend.rawValue)
         }
     }

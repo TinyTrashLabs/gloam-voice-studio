@@ -34,4 +34,32 @@ final class SpeedAdjustTests: XCTestCase {
         let samples: [Float] = [0, 1]
         XCTAssertEqual(SpeedAdjust.apply(samples, speed: 1.0000005), samples)
     }
+
+    // MARK: hostile speeds (1e-30 trapped on the Int conversion; 1e-4 asked for tens of GB)
+
+    func testClampKeepsSpeedInTheSliderRange() {
+        XCTAssertEqual(SpeedAdjust.range, 0.5...2.0)
+        XCTAssertEqual(SpeedAdjust.clamp(1e-30), 0.5)
+        XCTAssertEqual(SpeedAdjust.clamp(1e-4), 0.5)
+        XCTAssertEqual(SpeedAdjust.clamp(100), 2.0)
+        XCTAssertEqual(SpeedAdjust.clamp(.infinity), 2.0)
+        XCTAssertEqual(SpeedAdjust.clamp(1.3), 1.3)
+        XCTAssertEqual(SpeedAdjust.clamp(0.5), 0.5)
+        XCTAssertEqual(SpeedAdjust.clamp(2.0), 2.0)
+        // Left for the planner to reject as invalidSpeed.
+        XCTAssertEqual(SpeedAdjust.clamp(0), 0)
+        XCTAssertEqual(SpeedAdjust.clamp(-1), -1)
+        XCTAssertTrue(SpeedAdjust.clamp(.nan).isNaN)
+    }
+
+    func testApplyBoundsTheOutputForAnySpeed() {
+        let samples = [Float](repeating: 0.25, count: 1000)
+        XCTAssertEqual(SpeedAdjust.apply(samples, speed: 1e-30).count, 2000)
+        XCTAssertEqual(SpeedAdjust.apply(samples, speed: 1e-4).count, 2000)
+        XCTAssertEqual(SpeedAdjust.apply(samples, speed: 1e9).count, 500)
+        XCTAssertEqual(SpeedAdjust.apply(samples, speed: .infinity).count, 500)
+        XCTAssertEqual(SpeedAdjust.apply(samples, speed: 0), samples)
+        XCTAssertEqual(SpeedAdjust.apply(samples, speed: -2), samples)
+        XCTAssertEqual(SpeedAdjust.apply(samples, speed: .nan), samples)
+    }
 }

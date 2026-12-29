@@ -115,7 +115,11 @@ echo "==> tagging $TAG and publishing the release"
 git tag -a "$TAG" -m "Gloam Voice Studio ${MARKETING} (build ${BUILD})"
 git push origin "$TAG"
 
-gh release create "$TAG" "$ZIP" \
+# Same file under a name without the version, so gloam.fm can link to
+# releases/latest/download/GloamVoiceStudio-macOS.zip and never go stale.
+STABLE_ZIP="build/macos/GloamVoiceStudio-macOS.zip"
+cp "$ZIP" "$STABLE_ZIP"
+gh release create "$TAG" "$ZIP" "$STABLE_ZIP" \
   --title "Gloam Voice Studio ${MARKETING} (build ${BUILD}) — macOS" \
   --generate-notes
 

@@ -64,6 +64,9 @@ public enum StoragePaths {
     /// Private to each app -- one app's conversation log is not the other's.
     public static var history: URL { appSupport.appendingPathComponent("History") }
 
+    /// Private to this app, including the listener's feeds and generated News audio.
+    public static var news: URL { appSupport.appendingPathComponent("News") }
+
     /// Private: the Lab's comparison shelf -- wavs collected from any source
     /// (agent over MCP, a Finder drop, a "Send to Lab" render) plus the marks
     /// and comments the developer leaves on them. An advanced dev feature, not

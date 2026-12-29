@@ -33,7 +33,9 @@ final class UITestFakeLanguageProvider: LanguageModelProviding, @unchecked Senda
 }
 
 enum UITestMode {
-    static var isActive: Bool { ProcessInfo.processInfo.arguments.contains("--uitest") }
+    static var isActive: Bool {
+        ProcessInfo.processInfo.arguments.contains("--uitest") || NewsLaunchOptions.current.fixture != nil
+    }
     static var tempRoot: URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("gloam-uitest-\(ProcessInfo.processInfo.processIdentifier)")

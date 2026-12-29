@@ -10,6 +10,7 @@ enum StudioMode: String, CaseIterable {
 
 struct StudioView: View {
     @Environment(AppModel.self) private var model
+    @State private var takesVersion = 0
     @State private var player = PreviewPlayer()
     @State private var exportDoc: DataDocument?
     @State private var voicePickerOpen = false
@@ -163,13 +164,13 @@ struct StudioView: View {
             // that comparator is not a strict weak ordering, which can trap
             // inside Swift's sort.
             let compatible = BackendID.on(.studio).filter { caps.supports($0) }
-            let orderedCompatible = compatible.filter { caps.engines.contains($0.rawValue) }
-                + compatible.filter { !caps.engines.contains($0.rawValue) }
+            let orderedCompatible = compatible.filter { caps.carries($0) }
+                + compatible.filter { !caps.carries($0) }
             // Every engine that can speak this voice, baked renditions first —
             // the targets for the switch menu.
             let affordable = compatible.filter { model.hasSufficientRAM(for: $0) }
-            let targets = affordable.filter { caps.engines.contains($0.rawValue) }
-                + affordable.filter { !caps.engines.contains($0.rawValue) }
+            let targets = affordable.filter { caps.carries($0) }
+                + affordable.filter { !caps.carries($0) }
             // Engines the pack would support if only the transcript existed —
             // shown disabled with the reason, so "why not qwen?" answers itself.
             let transcriptLocked = BackendID.allCases.filter {
@@ -304,7 +305,7 @@ struct StudioView: View {
                     if target == model.backend {
                         Label(target.displayName, systemImage: "checkmark")
                     } else {
-                        Text(caps.engines.contains(target.rawValue)
+                        Text(caps.carries(target)
                              ? "\(target.displayName) — pre-rendered" : target.displayName)
                     }
                 }
@@ -345,7 +346,7 @@ struct StudioView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(engine.displayName)
                                 .foregroundStyle(current ? Brand.fg : (ready ? Brand.fgDim : Brand.fgFaint))
-                            Text(caps.engines.contains(engine.rawValue)
+                            Text(caps.carries(engine)
                                  ? "pre-rendered" + (ready ? "" : " · not downloaded")
                                  : "cloned from the recording" + (ready ? "" : " · not downloaded"))
                                 .font(.caption2).foregroundStyle(Brand.fgFaint)
@@ -819,8 +820,11 @@ struct StudioView: View {
             "Clones a voice from a reference clip — the prosody comes entirely from that clip. "
             + "No free-text Direction; tune the flow-matching steps/guidance in Advanced instead."
         case .supertonic:
-            "SuperTonic speaks its own preset voice styles — choose one in the voice list. "
-            + "Fast, multilingual, 44.1 kHz. No cloning or free-text direction."
+            "SuperTonic speaks its preset voices and any voice you've made for it: Edit a voice, then "
+            + "Make SuperTonic Voice. Fast, multilingual, 44.1 kHz. No free-text Direction."
+        case .supertonicANE:
+            "SuperTonic on the Neural Engine, with its preset voices and any you've made for it. Far faster "
+            + "than real time, and it leaves the GPU free. Steps trade speed for polish in Advanced. No Direction."
         case .pocketTTS:
             "Clones a voice from a reference clip (first ~10s) — the prosody comes from that "
             + "clip. No free-text Direction and no delivery knobs; each take samples fresh."
@@ -1266,7 +1270,7 @@ struct StudioView: View {
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(Brand.fgDim)
                 Button(player.playingID == variant.id.uuidString ? "Pause" : "Play") {
-                    player.togglePlayback(id: variant.id.uuidString, data: variant.wavData)
+                    player.togglePlayback(id: variant.id.uuidString, data: variant.wavData, focus: model.audioFocus)
                 }
                 .accessibilityIdentifier("play-\(variant.label)")
                 Button("Export…") {
@@ -1277,6 +1281,7 @@ struct StudioView: View {
                         provenance: WAVEncoder.provenanceComment))
                 }
                 .help("Export this variant as a WAV file")
+                deleteTakeButton(historyID: variant.historyID, playing: variant.id.uuidString)
                 // Advanced: send this take to a Lab comparison. `wavData` is a
                 // complete WAV (44-byte header + PCM), which is exactly what the
                 // Lab ingests, so it goes across untouched.
@@ -1293,14 +1298,33 @@ struct StudioView: View {
 
     /// Every earlier take of the selected voice (its language and emotion takes included), newest
     /// first, from History. The batch just generated is already in the list above, so its entries
-    /// (the newest ones) are skipped.
+    /// are skipped.
     private var earlierTakes: [HistoryEntry] {
+        _ = takesVersion   // re-read History after a delete
         guard let slug = model.selectedVoiceSlug else { return [] }
         let mine = model.history.list().filter { e in
             guard let v = e.voice else { return false }
             return v == slug || v.hasPrefix(slug + "-")
         }
-        return Array(mine.dropFirst(model.variants.count))
+        let shown = Set(model.variants.compactMap(\.historyID))
+        return mine.filter { !shown.contains($0.id) }
+    }
+
+    /// Moves a take to the Trash, where it can be put back.
+    private func deleteTake(historyID: String?, playing id: String) {
+        if player.playingID == id { player.stop() }
+        if let historyID { try? model.history.delete(historyID) }
+        model.variants.removeAll { $0.id.uuidString == id }
+        takesVersion += 1
+    }
+
+    private func deleteTakeButton(historyID: String?, playing id: String) -> some View {
+        Button { deleteTake(historyID: historyID, playing: id) } label: { Image(systemName: "trash") }
+            .buttonStyle(.borderless)
+            .foregroundStyle(Brand.fgDim)
+            .help("Move this take to the Trash")
+            .accessibilityLabel("Delete take")
+            .accessibilityIdentifier("delete-take")
     }
 
     @ViewBuilder
@@ -1317,9 +1341,10 @@ struct StudioView: View {
                 .font(.system(.caption, design: .monospaced)).foregroundStyle(Brand.fgDim)
             Button(player.playingID == id ? "Pause" : "Play") {
                 if let url = try? model.history.wavURL(entry.id), let data = try? Data(contentsOf: url) {
-                    player.togglePlayback(id: id, data: data)
+                    player.togglePlayback(id: id, data: data, focus: model.audioFocus)
                 }
             }
+            deleteTakeButton(historyID: entry.id, playing: id)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Brand.accent.opacity(0.12), lineWidth: 1))

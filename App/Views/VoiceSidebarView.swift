@@ -419,7 +419,12 @@ struct VoiceSidebarView: View {
     /// Fire-and-forget: the model owns the progress flag, and the only thing
     /// coming back is a message worth showing in the library alert.
     private func makeDiaCompatible(_ slug: String) {
-        Task { if let failure = await model.makeDiaCompatible(slug: slug) { actionError = failure } }
+        Task {
+            // An alert here would block the license sheet, which resumes this by itself.
+            if let failure = await model.makeDiaCompatible(slug: slug), model.licensePromptBackend == nil {
+                actionError = failure
+            }
+        }
     }
 
     private func export(_ slug: String) {
@@ -455,7 +460,7 @@ struct VoiceSidebarView: View {
 
     private func previewRef(_ voice: VoiceMeta) {
         guard let (_, refURL) = try? model.voices.get(voice.slug) else { return }
-        refPlayer.toggle(id: voice.slug, url: refURL)
+        refPlayer.toggle(id: voice.slug, url: refURL, focus: model.audioFocus)
     }
 
     private func migrateFromFolder(_ folderURL: URL) {

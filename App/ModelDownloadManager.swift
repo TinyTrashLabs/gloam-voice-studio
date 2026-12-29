@@ -46,6 +46,8 @@ final class ModelDownloadManager {
         // tinytrashlabs/supertonic-3-mlx is ~382MB on HF; measured download
         // 400,154,382 bytes.
         .supertonic: 400_000_000,
+        // tinytrashlabs/supertonic-3-ane: four .mlmodelc + indexer + voice styles, 223 MB.
+        .supertonicANE: 240_000_000,
         // sherpa-onnx int8 export weights only — the dylib is bundled inside
         // the app (Task 1), not downloaded here.
         .pocketTTS: 210_000_000,
@@ -118,7 +120,7 @@ final class ModelDownloadManager {
     func directory(for backend: BackendID) -> URL {
         // The Neural Engine set downloads where its loader looks by default
         // (`QwenANEModelLocation`, which an env var / defaults key can still override).
-        if let set = QwenANEModelSet.of(backend) { return set.defaultDirectory() }
+        if let set = QwenANEModelSet.neuralEngine(backend) { return set.defaultDirectory() }
         // Only Qwen folders are quant-suffixed from `quant(for:)`. dia2 encodes
         // size with its precision and supplies its own default, and handing it
         // a bare "8bit" pointed this at `dia2@8bit` while AppModel's loader
@@ -204,7 +206,7 @@ final class ModelDownloadManager {
         }
         // No root config.json: the set is `.mlmodelc` folders plus host/ and vochead/. Ready when the
         // loader would find a whole set — downloaded, or hand-installed behind the env var / defaults key.
-        if let set = QwenANEModelSet.of(backend) { return (try? set.resolve()) != nil }
+        if let set = QwenANEModelSet.neuralEngine(backend) { return (try? set.resolve()) != nil }
         return isComplete(dir: directory(for: backend))
     }
 

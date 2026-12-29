@@ -8,7 +8,8 @@ final class ChatStreamedSpeechTests: XCTestCase {
     func testOnlyTheNeuralEngineBackendStreamsChatSpeech() {
         XCTAssertTrue(ChatSpeechScheduling.streams(.qwen06BANE))
         XCTAssertTrue(ChatSpeechScheduling.streams(.qwen17BANE))
-        for backend in BackendID.allCases where !backend.isQwenANE {
+        XCTAssertTrue(ChatSpeechScheduling.streams(.supertonicANE))
+        for backend in BackendID.allCases where !backend.isQwenANE && backend != .supertonicANE {
             XCTAssertFalse(ChatSpeechScheduling.streams(backend), backend.rawValue)
         }
     }

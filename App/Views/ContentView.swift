@@ -6,7 +6,7 @@ import SwiftUI
 /// a voice's persona through a local LLM; `dialogue` writes a two-speaker exchange
 /// for Dia2, which is the one engine that speaks both voices in a single pass.
 /// `lab` is the advanced audio-comparison shelf, shown only when Lab mode is on.
-enum StudioSection: String { case studio, createVoice, chat, dialogue, lab }
+enum StudioSection: String { case studio, createVoice, chat, dialogue, news, lab }
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
@@ -26,43 +26,33 @@ struct ContentView: View {
     }
 
     var body: some View {
-        @Bindable var model = model
-        // Standard split view: native sidebar material, collapse button, and a
-        // user-draggable divider replace the old fixed-width hand-rolled HStack.
-        NavigationSplitView {
-            VoiceSidebarView()
-                .navigationSplitViewColumnWidth(min: 240, ideal: 260, max: 440)
-                // Tint only — the split view supplies the sidebar's own glass.
-                .background(Brand.ink2.opacity(0.45))
-        } detail: {
-            ZStack(alignment: .trailing) {
-                Group {
-                    switch section {
-                    case .studio: StudioView()
-                    case .createVoice: CreateVoiceView()
-                    case .chat: ChatView()
-                    case .dialogue: DialogueView()
-                    case .lab: LabView()
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Brand.ink.opacity(0.82))
-                .background(WindowGlass())
-                if historyVisible {
-                    // Floating drawer: overlays the bench (no squeeze), elevated
-                    // surface + leading shadow so it reads as sliding on top.
-                    HistoryView()
-                        .frame(width: 340)
-                        .background(Brand.ink2.opacity(0.6))
-                        .background(.ultraThinMaterial)
-                        .shadow(color: .black.opacity(0.4), radius: 14, x: -8, y: 0)
-                        .transition(.move(edge: .trailing))
+        // The player has its own strip under everything. As a safe-area inset it covered the top of
+        // the sidebar and the News buttons.
+        VStack(spacing: 0) {
+            GeometryReader { geometry in
+                if section == .news && geometry.size.width < 1100 {
+                    NavigationStack { newsDetail(compact: true) }
+                        .toolbar { mainToolbar }
+                } else {
+                    splitView
                 }
             }
-            .animation(.easeInOut(duration: 0.15), value: historyVisible)
+            if let news = model.news, let player = news.player {
+                NewsMiniPlayer(news: news, player: player)
+            }
         }
-        .toolbar { mainToolbar }
-        .sheet(isPresented: .constant(!model.didAcceptCloneConsent)) {
+        .task(id: section) {
+            guard section == .news else { return }
+            model.openNews()
+            if let store = model.news?.store, store.needsRefresh() { await store.refreshAll() }
+        }
+        .sheet(isPresented: Binding(
+            get: { model.news?.showsPlayer ?? false },
+            set: { model.news?.showsPlayer = $0 }
+        )) {
+            if let news = model.news, let player = news.player { NewsPlayerView(news: news, player: player) }
+        }
+        .sheet(isPresented: .constant(section != .news && !model.didAcceptCloneConsent)) {
             ConsentSheet()
         }
         // First-launch onboarding: fires once, after consent, only when NO
@@ -70,7 +60,7 @@ struct ContentView: View {
         // driving. Never in UI tests (fake providers, no downloads).
         .sheet(isPresented: Binding(
             get: {
-                model.didAcceptCloneConsent && !didShowOnboarding && !UITestMode.isActive
+                section != .news && model.didAcceptCloneConsent && !didShowOnboarding && !UITestMode.isActive
                     && BackendID.allCases.allSatisfy {
                         model.downloads.state(for: $0) == .notDownloaded
                     }
@@ -128,6 +118,62 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.15), value: model.diaBakeStatus)
     }
 
+    @ViewBuilder
+    private func newsDetail(compact: Bool) -> some View {
+        if let news = model.news {
+            NewsRootView(news: news, compact: compact)
+        } else if let message = model.newsLoadError {
+            VStack {
+                Text(message)
+                Button("Retry", action: model.openNews).accessibilityIdentifier("news-load-retry")
+            }
+        } else {
+            ProgressView("Opening News…")
+        }
+    }
+
+    private var splitView: some View {
+        NavigationSplitView {
+            Group {
+                if section == .news {
+                    if let news = model.news { NewsSidebarView(news: news) }
+                } else {
+                    VoiceSidebarView()
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 240, ideal: 260, max: 440)
+            .background(Brand.ink2.opacity(0.45))
+        } detail: {
+            ZStack(alignment: .trailing) {
+                Group {
+                    switch section {
+                    case .studio: StudioView()
+                    case .createVoice: CreateVoiceView()
+                    case .chat: ChatView()
+                    case .dialogue: DialogueView()
+                    case .news: newsDetail(compact: false)
+                    case .lab: LabView()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Brand.ink.opacity(0.82))
+                .background(WindowGlass())
+                if historyVisible && section != .news {
+                    // Floating drawer: overlays the bench (no squeeze), elevated
+                    // surface + leading shadow so it reads as sliding on top.
+                    HistoryView()
+                        .frame(width: 340)
+                        .background(Brand.ink2.opacity(0.6))
+                        .background(.ultraThinMaterial)
+                        .shadow(color: .black.opacity(0.4), radius: 14, x: -8, y: 0)
+                        .transition(.move(edge: .trailing))
+                }
+            }
+            .animation(.easeInOut(duration: 0.15), value: historyVisible)
+        }
+        .toolbar { mainToolbar }
+    }
+
     /// What baking will actually do for this voice, in the user's terms.
     private func diaBakeMessage(_ offer: AppModel.DiaBakeOffer) -> String {
         var lines = ["“\(offer.voiceName)” isn't set up for Dia yet."]
@@ -153,7 +199,7 @@ struct ContentView: View {
     @ToolbarContentBuilder
     private var mainToolbar: some ToolbarContent {
         // Section switcher — the standard toolbar-level scope control (was a
-        // custom segmented picker buried in the sidebar header). ⌘1/2/3/4 via
+        // custom segmented picker buried in the sidebar header). ⌘1–⌘6 via
         // the View menu (SectionCommands).
         ToolbarItem(placement: .navigation) {
             Picker("Section", selection: Binding(
@@ -168,6 +214,7 @@ struct ContentView: View {
                 Text("Create Voice").tag(StudioSection.createVoice)
                 Text("Chat").tag(StudioSection.chat)
                 Text("Dialogue").tag(StudioSection.dialogue)
+                Text("News (Beta)").tag(StudioSection.news)
                 // Advanced developer surface — only offered when Lab mode is on.
                 if labModeEnabled {
                     Text("Lab").tag(StudioSection.lab)
@@ -177,7 +224,7 @@ struct ContentView: View {
             .labelsHidden()
             .accessibilityIdentifier("studio-section-picker")
             .help("Switch between the studio, the voice foundry, voice chat, and "
-                  + "two-speaker dialogue (⌘1/⌘2/⌘3/⌘4)")
+                  + "two-speaker dialogue, and News (⌘1–⌘5)")
         }
 
         // 0. Global download progress — appears only while a model is downloading,
@@ -193,6 +240,20 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 9).padding(.vertical, 2)
                 .help("Downloading \(dl.label)…")
+            }
+            if #available(macOS 26, *) { ToolbarSpacer(.fixed) }
+        }
+
+        // A SuperTonic voice being made, or just finished: it runs in the background, so it shows here.
+        if let slug = model.supertonicMaking?.slug ?? model.supertonicNotice?.slug {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    model.supertonicNotice = nil
+                    model.editingVoiceSlug = slug
+                    sectionRaw = StudioSection.createVoice.rawValue
+                } label: { supertonicChip(slug) }
+                .help("Open this voice")
+                .accessibilityIdentifier("supertonic-voice-chip")
             }
             if #available(macOS 26, *) { ToolbarSpacer(.fixed) }
         }
@@ -250,15 +311,17 @@ struct ContentView: View {
         ToolbarItemGroup(placement: .automatic) {
             // Label (not bare Image) so the overflow menu (») at narrow widths
             // shows a readable title next to the icon, not an unlabeled glyph.
-            Button {
-                historyVisible.toggle()
-            } label: {
-                Label("History", systemImage: "clock.arrow.circlepath")
-                    .foregroundStyle(historyVisible ? Brand.accent : Brand.fgDim)
+            if section != .news {
+                Button {
+                    historyVisible.toggle()
+                } label: {
+                    Label("History", systemImage: "clock.arrow.circlepath")
+                        .foregroundStyle(historyVisible ? Brand.accent : Brand.fgDim)
+                }
+                .accessibilityIdentifier("open-history")
+                .help("Toggle the history panel (⌘Y)")
+                .keyboardShortcut("y", modifiers: .command)
             }
-            .accessibilityIdentifier("open-history")
-            .help("Toggle the history panel (⌘Y)")
-            .keyboardShortcut("y", modifiers: .command)
 
             SettingsLink {
                 Label("Settings", systemImage: "gearshape")
@@ -354,6 +417,25 @@ struct ContentView: View {
             ? "API server at http://127.0.0.1:\(model.serverPort) — OpenAI-compatible, "
               + "MCP for agents at /mcp. Open settings"
             : "API server off — open settings to enable (OpenAI-compatible API + MCP)"
+    }
+
+    @ViewBuilder private func supertonicChip(_ slug: String) -> some View {
+        let name = (try? model.voices.meta(slug).name) ?? slug
+        HStack(spacing: 6) {
+            if let making = model.supertonicMaking {
+                if let part = making.fraction { ProgressView(value: part).frame(width: 56) }
+                else { ProgressView().controlSize(.mini) }
+                Text(making.fraction.map { "Making \(name) \(Int($0 * 100))%" } ?? "Making \(name)")
+            } else if model.supertonicNotice?.ready == true {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("\(name) is ready")
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text("\(name) didn't finish")
+            }
+        }
+        .font(.system(.caption, design: .monospaced)).lineLimit(1).fixedSize()
+        .padding(.horizontal, 9).padding(.vertical, 2)
     }
 
     /// The toolbar chip: status dot + current backend name + chevron. No custom

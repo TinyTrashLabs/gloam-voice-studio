@@ -62,6 +62,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"supertonic","voice":"billie"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -104,6 +105,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-design","instruct":"warm radio","language":"english","top_p":0.9}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -120,6 +122,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b","instruct":"warm radio","language":"english"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -134,6 +137,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-design"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
                 let detail = try JSONSerialization.jsonObject(with: Data(buffer: resp.body))
@@ -149,6 +153,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-custom","instruct":"calm"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
                 let detail = try JSONSerialization.jsonObject(with: Data(buffer: resp.body))
@@ -176,12 +181,14 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             // success → 1 entry
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"input":"hi","model":"qwen3-1.7b","instruct":"warm"}"#)) { r in
                 XCTAssertEqual(r.status, .ok)
             }
             try await waitForEntries(1)
             // a 400 (design model needs instruct) → 1 more entry
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"input":"hi","model":"qwen3-design"}"#)) { r in
                 XCTAssertEqual(r.status, .badRequest)
             }
@@ -213,6 +220,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
             // No "voice" field at all — the default should fill in.
             let body = #"{"input":"hello","model":"qwen3-1.7b"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -236,6 +244,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b","voice":"ava"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -259,6 +268,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
                 let detail = try JSONSerialization.jsonObject(with: Data(buffer: resp.body))
@@ -279,6 +289,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b","voice":"ghost"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
                 let detail = try JSONSerialization.jsonObject(with: Data(buffer: resp.body))
@@ -312,6 +323,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b","voice":"ghost","emotion":"excited"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
                 let detail = try JSONSerialization.jsonObject(with: Data(buffer: resp.body))
@@ -336,6 +348,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b","voice":"mute"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
                 let detail = try JSONSerialization.jsonObject(with: Data(buffer: resp.body))
@@ -362,6 +375,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"chatterbox-turbo","voice":"mute"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -382,6 +396,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"kokoro","voice":"ghost"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -404,6 +419,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b","voice":"ava","emotion":"excited"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -428,6 +444,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b","emotion":"excited"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -454,11 +471,13 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
             // No `language`: the input's own (confidently Spanish) picks the take.
             let es = #"{"input":"¡Hola a todos! Bienvenidos otra vez a nuestro programa de esta noche.","model":"qwen3-1.7b","emotion":"excited"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: es)) { XCTAssertEqual($0.status, .ok) }
             XCTAssertEqual(provider.model.last?.refText, "ava es excited")
             XCTAssertEqual(provider.model.last?.language, "spanish")
             let en = #"{"input":"Good evening everyone and welcome back to the show.","model":"qwen3-1.7b","emotion":"excited"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: en)) { XCTAssertEqual($0.status, .ok) }
             XCTAssertEqual(provider.model.last?.refText, "ava excited")
             XCTAssertNil(provider.model.last?.language, "English on auto stays auto")
@@ -480,6 +499,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -498,6 +518,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -512,6 +533,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -532,6 +554,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -554,11 +577,35 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
                 let detail = try JSONSerialization.jsonObject(with: Data(buffer: resp.body))
                     as! [String: Any]
                 XCTAssertEqual(detail["detail"] as? String, "qwen3-design requires 'instruct'")
+            }
+        }
+    }
+
+    // MARK: - speed bounds
+
+    /// `speed` divides the output length: 1e-4 used to render count x 10^4 samples
+    /// (1e-30 trapped). The route clamps it to 0.5-2.0; <= 0 is still a 400.
+    func testHostileSpeedIsClampedAndZeroIsRejected() async throws {
+        let provider = CapturingProvider()   // renders 2 samples
+        let app = Application(router: APIRouter.build(try makeDeps(provider)))
+        try await app.test(.router) { client in
+            try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
+                                     body: ByteBuffer(string: #"{"input":"hi","speed":0.0001}"#)) { resp in
+                XCTAssertEqual(resp.status, .ok)
+                // 2 samples at speed 0.5 -> 4 samples: a WAV header plus a few bytes, not 40 KB.
+                XCTAssertLessThan(resp.body.readableBytes, 200)
+            }
+            try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
+                                     body: ByteBuffer(string: #"{"input":"hi","speed":0}"#)) { resp in
+                XCTAssertEqual(resp.status, .badRequest)
             }
         }
     }
@@ -576,6 +623,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .unauthorized)
             }
@@ -593,7 +641,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
-                                     headers: [.authorization: "Bearer sekrit"],
+                                     headers: [.authorization: "Bearer sekrit", .contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertNotEqual(resp.status, .unauthorized)
                 XCTAssertEqual(resp.status, .ok)
@@ -626,6 +674,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertNotEqual(resp.status, .unauthorized)
                 XCTAssertEqual(resp.status, .ok)
@@ -661,6 +710,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
                     try await TestClient.withClient(host: "localhost", port: port) { c in
                         let req = TestClient.Request("/v1/audio/speech", method: .post,
                                                      authority: "localhost",
+                                                     headers: [.contentType: "application/json"],
                                                      body: ByteBuffer(string: body))
                         let r = try await c.execute(req)
                         return Int(r.status.code)
@@ -709,6 +759,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b","voice":"nova","emotion":"hype"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -730,6 +781,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
             for pack in [takePack, voicePack] {   // sync order: take first
                 let body = try JSONSerialization.data(withJSONObject: ["data": pack.base64EncodedString()])
                 try await client.execute(uri: "/voices/import", method: .post,
+                                         headers: [.contentType: "application/json"],
                                          body: ByteBuffer(data: body)) { XCTAssertEqual($0.status, .ok) }
             }
         }
@@ -747,6 +799,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"breeze-tts-2","voice":"cruz","instruct":"slow, serious"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -766,6 +819,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
             // No cruz-excited take exists, so the base voice is directed instead.
             let body = #"{"input":"hello","model":"breeze-tts-2","voice":"cruz","emotion":"excited","instruct":"A radio host."}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -783,6 +837,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"breeze-tts-2","voice":"cruz","instruct":"calm","top_k":30,"top_p":0.9,"repetition_penalty":1.1,"cfg_scale":5.5}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -803,6 +858,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         func send(_ body: String) async throws {
             try await app.test(.router) { client in
                 try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                         headers: [.contentType: "application/json"],
                                          body: ByteBuffer(string: body)) { resp in
                     XCTAssertEqual(resp.status, .ok)
                 }
@@ -830,6 +886,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"breeze-tts-2","instruct":"a calm narrator"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -848,6 +905,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"breeze-tts-2","instruct":"a calm narrator"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -864,6 +922,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"breeze-tts-2"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -884,6 +943,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"breeze-tts-2","voice":"cruz-excited","emotion":"excited"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -904,6 +964,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"breeze-tts-2","instruct":"   "}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
                 let detail = try JSONSerialization.jsonObject(with: Data(buffer: resp.body))
@@ -927,6 +988,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"breeze-tts-2","voice":"mute"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
             }
@@ -947,6 +1009,7 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             let body = #"{"input":"hello","model":"qwen3-1.7b","instruct":"warm"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { resp in
                 XCTAssertEqual(resp.status, .badRequest)
             }
@@ -960,7 +1023,9 @@ final class APIControlsTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(licenseNotice(for: .breezeTTS2), breezeLicenseNotice)
         XCTAssertTrue(licenseTitle(for: .breezeTTS2).contains("Non-Commercial"))
         // Pairwise distinct: a gated backend must never borrow another's text.
-        let gated = BackendID.allCases.filter(\.spec.needsLicenseAck)
+        // The two SuperTonic backends run the same model under the same license.
+        XCTAssertEqual(licenseNotice(for: .supertonicANE), supertonicLicenseNotice)
+        let gated = BackendID.allCases.filter { $0.spec.needsLicenseAck && $0 != .supertonicANE }
         XCTAssertEqual(Set(gated.map(licenseNotice(for:))).count, gated.count)
         XCTAssertEqual(Set(gated.map(licenseTitle(for:))).count, gated.count)
     }

@@ -1,3 +1,4 @@
+import AVFoundation
 import EngineKit
 import Foundation
 import Observation
@@ -44,6 +45,8 @@ struct Variant: Identifiable, Equatable {
     let sampleRate: Int
     let seconds: Double
     let wallSeconds: Double
+    /// Its saved History entry, so a take can be deleted from both.
+    var historyID: String?
     var rtf: Double { wallSeconds > 0 ? seconds / wallSeconds : 0 }
 }
 
@@ -73,7 +76,25 @@ struct DirectionPreset: Identifiable, Codable, Equatable {
 
 @MainActor @Observable
 final class AppModel {
+    private(set) var news: NewsCoordinator?
+    private(set) var newsLoadError: String?
+
+    func openNews() {
+        guard news == nil else { return }
+        do {
+            let coordinator = try NewsLaunchOptions.current.makeCoordinator()
+            try coordinator.configure(using: self)
+            news = coordinator
+            newsLoadError = nil
+        } catch {
+            newsLoadError = "Couldn’t open your News library. " + error.localizedDescription
+        }
+    }
+
     let voices: VoiceLibrary
+    let audioFocus = AudioFocusCoordinator()
+    /// One admission point for every memory-heavy local model call in the app.
+    let workGate = AppWorkGate()
     let history: HistoryStore
     let engine: GloamEngine
     /// Second engine holding only the chat voice: TTS here overlaps the main
@@ -264,8 +285,62 @@ final class AppModel {
             ChatTurn(role: .system, content: kind.instruction),
             ChatTurn(role: .user, content: text),
         ], maxTokens: 300)
-        let result = try await engine.chat(backend: chatLLM, request: request)
+        let result = try await workGate.withPermit(owner: .studio, operation: "expand prompt") {
+            try await self.engine.chat(backend: self.chatLLM, request: request)
+        }
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Holds global model admission for the lifetime of a chat stream. The
+    /// producer owns the permit; consumers remain outside its task-local
+    /// context, so speech they enqueue waits normally instead of looking like
+    /// a nested acquisition.
+    func gatedChatStream(request: ChatRequest) -> AsyncThrowingStream<ChatEvent, Error> {
+        let (stream, continuation) = AsyncThrowingStream<ChatEvent, Error>.makeStream()
+        let backend = chatLLM
+        let producer = Task { [workGate, engine] in
+            do {
+                try await workGate.withPermit(owner: .chat, operation: "stream reply") {
+                    for try await event in await engine.chatStream(backend: backend, request: request) {
+                        continuation.yield(event)
+                    }
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in producer.cancel() }
+        return stream
+    }
+
+    func gatedDialogueAudio(
+        request: ProviderDialogueRequest,
+        owner: WorkOwner
+    ) -> AsyncThrowingStream<DialogueChunk, Error> {
+        let (stream, continuation) = AsyncThrowingStream<DialogueChunk, Error>.makeStream()
+        let producer = Task { [workGate, ttsResidency, engine] in
+            do {
+                try await workGate.withPermit(owner: owner, operation: "stream dialogue speech") {
+                    await ttsResidency.willUse(engine)
+                    try await engine.streamFiniteDialogue(backend: .dia2, request: request) { chunk in
+                        continuation.yield(chunk)
+                    }
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in producer.cancel() }
+        return stream
+    }
+
+    func loadDialogueTags(owner: WorkOwner) async throws -> [String] {
+        try await workGate.withPermit(owner: owner, operation: "load dialogue tags") {
+            await self.ttsResidency.willUse(self.engine)
+            return try await self.engine.nonverbalTags(backend: .dia2)
+        }
     }
 
     func recordTTSSpeed(backend: BackendID, audioSeconds: Double, wallSeconds: Double) {
@@ -361,7 +436,7 @@ final class AppModel {
         ackedLicenses.insert(backend)
         UserDefaults.standard.set(ackedLicenses.map(\.rawValue).sorted(),
                                   forKey: "ackedLicenses")
-        let engines = [engine, chatSpeechEngine]
+        let engines = [engine, chatSpeechEngine, neuralSpeechEngine]
         Task { for e in engines { await e.acknowledgeLicense(for: backend) } }
     }
 
@@ -419,6 +494,20 @@ final class AppModel {
             caps.supports($0) && downloads.state(for: $0) == .ready && hasSufficientRAM(for: $0)
                 && (!$0.spec.needsLicenseAck || didAck($0))
         }
+    }
+
+    /// A fresh adapter so model downloads, license acknowledgements and the
+    /// selected backend are evaluated at the moment an episode is queued.
+    func newsBackendResolver() -> NewsBackendResolver {
+        let studioBackends = BackendID.on(.studio)
+        let normalOrder = BackendID.autoSwitchPreference
+            + studioBackends.filter { !BackendID.autoSwitchPreference.contains($0) }
+        let installed = normalOrder.filter {
+            downloads.state(for: $0) == .ready && hasSufficientRAM(for: $0)
+        }
+        return NewsBackendResolver(
+            voices: voices, installedBackends: installed, currentBackend: backend,
+            isLicenseAcknowledged: didAck)
     }
 
     /// Picking a voice the current engine can't speak used to leave Studio on a
@@ -678,6 +767,9 @@ final class AppModel {
         case studioGenerate
         case chatRegenerate(conversationID: String, messageID: String, backend: BackendID)
         case foundryGenerate
+        case supertonicVoice(slug: String)
+        case diaCompatible(slug: String)
+        case expressionVariants(baseSlug: String, expressions: [VoiceExpression], baker: BackendID)
     }
     var pendingSynthesisAction: PendingSynthesisAction?
 
@@ -767,7 +859,7 @@ final class AppModel {
     private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     init() {
-        let defaults = UserDefaults.standard
+        let defaults = NewsLaunchOptions.defaults
         let uiTest = UITestMode.isActive
         let voicesDir = uiTest ? UITestMode.tempRoot.appendingPathComponent("Voices")
                                : StoragePaths.voices
@@ -788,8 +880,9 @@ final class AppModel {
             }
         }
         history = HistoryStore(directory: historyDir)
-        downloads = ModelDownloadManager(root: StoragePaths.models, uiTest: uiTest)
-        speech = SpeechManager(uiTest: uiTest)
+        let modelRoot = uiTest ? UITestMode.tempRoot.appending(path: "Models") : StoragePaths.models
+        downloads = ModelDownloadManager(root: modelRoot, uiTest: uiTest)
+        speech = SpeechManager(modelRoot: modelRoot, uiTest: uiTest)
         deviceCapabilities = EngineCapabilities.current()
         // qwen3-design is Creation-only now (it lives in the Voice Foundry, not the
         // Studio picker) — redirect a persisted design backend to a real clone model.
@@ -868,7 +961,6 @@ final class AppModel {
             // it (2026-09-08). 1 GB measured clean — footprint ~4 GB, zero swap,
             // no slowdown. (A Settings-configurable cap is planned.)
             MLXModelProvider.configureMemory(cacheLimitBytes: 1 << 30)
-            let modelRoot = StoragePaths.models
             // Backends with a Precision picker (Qwen, Breeze) live in
             // quant-suffixed folders (e.g. qwen3-0.6b@8bit), others under rawValue.
             let ttsResolver: @Sendable (BackendID) -> String? = { backend in
@@ -923,7 +1015,7 @@ final class AppModel {
         // Studio backend + chat voice would hold two full weight sets.
         ttsResidency = TTSResidencyPolicy(engines: [engine, chatSpeechEngine])
         if !ackedLicenses.isEmpty {
-            let engines = [engine, chatSpeechEngine]   // see ackLicense
+            let engines = [engine, chatSpeechEngine, neuralSpeechEngine]   // see ackLicense
             let acks = ackedLicenses
             Task { for e in engines { for b in acks { await e.acknowledgeLicense(for: b) } } }
         }
@@ -936,6 +1028,7 @@ final class AppModel {
             PresetVoiceSeeder.seed(into: voices)
             defaults.set(PresetVoiceCatalog.version, forKey: "presetVoicesSeedVersion")
         }
+        if !uiTest { installStarterVoices(defaults) }
         // Onboarding needs something selected: with presets as voices, a preset
         // backend no longer speaks without one, so a fresh install would reach a
         // blocked Generate instead of a working one.
@@ -1006,7 +1099,8 @@ final class AppModel {
                 variants.append(Variant(
                     label: String(UnicodeScalar(65 + take)!),  // A, B, …
                     wavData: wav, sampleRate: result.sampleRate,
-                    seconds: seconds, wallSeconds: result.wallSeconds))
+                    seconds: seconds, wallSeconds: result.wallSeconds,
+                    historyID: history.list().first.flatMap { $0.text == text ? $0.id : nil }))
             } catch is DiaBakeDeclined {
                 return          // "Not now" — no take, no red banner
             } catch let err as AppGenerationError {
@@ -1031,6 +1125,8 @@ final class AppModel {
         ackLicense(pending)   // persists and acks it with the engine
         if downloads.state(for: pending) == .ready {
             resumePendingSynthesisAction(matching: pending)
+        } else if case .supertonicVoice = pendingSynthesisAction {
+            resumePendingSynthesisAction(matching: pending)   // downloads the model itself, showing progress
         } else {
             downloadPrompt = pending
             confirmDownloadFromPrompt()
@@ -1144,6 +1240,12 @@ final class AppModel {
                 conversationID: conversationID, messageID: messageID, backend: backend) }
         case .foundryGenerate:
             Task { await self.generateFoundryCandidate() }
+        case .supertonicVoice(let slug):
+            makeSupertonicVoice(slug: slug)
+        case .diaCompatible(let slug):
+            Task { if let failure = await self.makeDiaCompatible(slug: slug) { self.generationError = failure } }
+        case .expressionVariants(let baseSlug, let expressions, let baker):
+            Task { await self.bakeExpressionVariants(baseSlug: baseSlug, expressions: expressions, baker: baker) }
         case nil:
             break
         }
@@ -1354,8 +1456,12 @@ final class AppModel {
         loadingBackend = backend
         defer { modelOpInFlight = false; loadingBackend = nil }
         let target = speechEngine(for: backend, default: engine)
-        if backend.speechFamily == .gpu { await ttsResidency.willUse(target) }
-        do { try await target.preload(backend: backend) }
+        do {
+            try await workGate.withPermit(owner: .studio, operation: "load speech model") {
+                if backend.speechFamily == .gpu { await self.ttsResidency.willUse(target) }
+                try await target.preload(backend: backend)
+            }
+        }
         catch { generationError = describeAny(error) }
         await refreshEngineStatus()
     }
@@ -1375,9 +1481,17 @@ final class AppModel {
         modelOpInFlight = true
         defer { modelOpInFlight = false }
         chatLLM = backend
-        do { try await engine.preloadLLM(backend: backend) }
+        do { try await Self.preloadChatModel(backend, engine: engine, gate: workGate) }
         catch { generationError = describeAny(error) }
         await refreshEngineStatus()
+    }
+
+    nonisolated static func preloadChatModel(
+        _ backend: LLMBackendID, engine: GloamEngine, gate: AppWorkGate
+    ) async throws {
+        try await gate.withPermit(owner: .chat, operation: "load chat model") {
+            try await engine.preloadLLM(backend: backend)
+        }
     }
 
     func unloadModel() async {
@@ -1399,6 +1513,7 @@ final class AppModel {
             chat.voiceRenamed(from: slug, to: meta.slug)
             if selectedVoiceSlug == slug { selectedVoiceSlug = meta.slug }
             if editingVoiceSlug == slug { editingVoiceSlug = meta.slug }
+            if supertonicMaking?.slug == slug { supertonicMaking?.slug = meta.slug }
         }
         voicesVersion += 1
         return meta
@@ -1442,20 +1557,24 @@ final class AppModel {
                         speed: Float, recordHistory: Bool = true,
                         interleaved: Bool = false,
                         backendOverride: BackendID? = nil,
-                        engineOverride: GloamEngine? = nil) async throws -> SynthesisResult {
+                        engineOverride: GloamEngine? = nil,
+                        workOwner: WorkOwner = .studio, languageOverride: String? = nil) async throws -> SynthesisResult {
         let line = try await prepareLine(
             text: text, voiceSlug: voiceSlug, emotion: emotion, expression: expression,
             designing: designing, speed: speed,
-            backendOverride: backendOverride, engineOverride: engineOverride)
+            backendOverride: backendOverride, engineOverride: engineOverride, languageOverride: languageOverride)
         let backend = line.backend, engine = line.engine, request = line.request
         let resolvedVoice = line.resolvedVoice
         // Must precede queuing work on `engine` (see TTSResidencyPolicy's
         // deadlock-safety contract). Not for the Neural Engine lane: the policy
         // keeps one GPU model resident, and the ANE model is not one.
-        if backend.speechFamily == .gpu { await ttsResidency.willUse(engine) }
-        let raw = interleaved
-            ? try await engine.synthesizeInterleaved(backend: backend, request: request)
-            : try await engine.synthesize(backend: backend, request: request)
+        let raw = try await workGate.withPermit(owner: workOwner, operation: "synthesize line") {
+            if backend.speechFamily == .gpu { await self.ttsResidency.willUse(engine) }
+            if interleaved {
+                return try await engine.synthesizeInterleaved(backend: backend, request: request)
+            }
+            return try await engine.synthesize(backend: backend, request: request)
+        }
         return await finishLine(raw, text: text, backend: backend, emotion: emotion,
                               resolvedVoice: resolvedVoice, recordHistory: recordHistory)
     }
@@ -1483,11 +1602,24 @@ final class AppModel {
         var request = line.request
         request.firstChunkFrames = firstChunkFrames
         request.talkSession = talkSession
+        let streamRequest = request
         let backend = line.backend, engine = line.engine
-        if backend.speechFamily == .gpu { await ttsResidency.willUse(engine) }
-        let chunks = interleaved
-            ? await engine.synthesizeStreamInterleaved(backend: backend, request: request)
-            : await engine.synthesizeStream(backend: backend, request: request)
+        let (chunks, continuation) = AsyncThrowingStream<SynthesisChunk, Error>.makeStream()
+        let producer = Task { [workGate, ttsResidency] in
+            do {
+                try await workGate.withPermit(owner: .chat, operation: "stream speech") {
+                    if backend.speechFamily == .gpu { await ttsResidency.willUse(engine) }
+                    let source = interleaved
+                        ? await engine.synthesizeStreamInterleaved(backend: backend, request: streamRequest)
+                        : await engine.synthesizeStream(backend: backend, request: streamRequest)
+                    for try await chunk in source { continuation.yield(chunk) }
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in producer.cancel() }
         return (chunks, line.resolvedVoice.map { voices.gainDb(for: $0) } ?? 0)
     }
 
@@ -1503,7 +1635,8 @@ final class AppModel {
     private func prepareLine(text: String, voiceSlug: String?, emotion: Emotion,
                              expression: String?, designing: Bool, speed: Float,
                              backendOverride: BackendID?,
-                             engineOverride: GloamEngine?) async throws -> PreparedLine {
+                             engineOverride: GloamEngine?,
+                             languageOverride: String? = nil) async throws -> PreparedLine {
         let backend = backendOverride ?? self.backend
         let engine = speechEngine(for: backend, default: engineOverride ?? self.engine)
         guard downloads.state(for: backend) == .ready else {
@@ -1511,8 +1644,8 @@ final class AppModel {
                 message: "Download the \(backend.rawValue) model in Settings → Models first.")
         }
         if backend.spec.needsLicenseAck && !didAck(backend) {
-            throw AppGenerationError(
-                message: "Acknowledge the \(backend.rawValue) license in Settings → Models first.")
+            licensePromptBackend = backend
+            throw AppGenerationError(message: "Accept the \(backend.rawValue) license, then try again.")
         }
         let controls = backend.controls
         // The Direction pane, unless it only holds the Studio voice's own
@@ -1572,6 +1705,7 @@ final class AppModel {
         // The line's language: the Language control, or on Auto the text's own
         // (a confident guess on 3+ words). It picks the take below and, on Auto,
         // tells Qwen a non-English line's language.
+        let language = languageOverride ?? self.language
         let lineLanguage = LineLanguage.of(text, picker: language)
         // How this voice renders on this backend: baked style tensors in the
         // pack, or the name of a preset the engine already ships. The chosen
@@ -1810,11 +1944,14 @@ final class AppModel {
                     for: DialogueRequest(turns: turns, voices: scene.voices.map { $0 }),
                     knownTags: [])
 
-                await ttsResidency.willUse(engine)
                 let started = Date()
-                let chunk = try await engine.synthesizeDialogue(
-                    backend: backend,
-                    request: ProviderDialogueRequest(script: text, prefixes: prefixes))
+                let providerRequest = ProviderDialogueRequest(script: text, prefixes: prefixes)
+                let sceneBackend = backend
+                let chunk = try await workGate.withPermit(owner: .studio, operation: "dialogue scene") {
+                    await self.ttsResidency.willUse(self.engine)
+                    return try await self.engine.synthesizeDialogue(
+                        backend: sceneBackend, request: providerRequest)
+                }
                 let wall = Date().timeIntervalSince(started)
                 recordTTSSpeed(backend: backend,
                                audioSeconds: Double(chunk.samples.count) / rate,
@@ -2018,8 +2155,9 @@ final class AppModel {
                 + "Import or record a reference clip for it instead."
         }
         if source.spec.needsLicenseAck && !didAck(source) {
-            return "Recording with \(source.rawValue) needs its license — "
-                + "acknowledge it in Settings → Models first."
+            pendingSynthesisAction = .diaCompatible(slug: slug)
+            licensePromptBackend = source
+            return "Accept the \(source.rawValue) license, then try again."
         }
         guard downloads.state(for: source) == .ready else {
             if case .notDownloaded = downloads.state(for: source) { downloads.download(source) }
@@ -2034,12 +2172,16 @@ final class AppModel {
             case .builtinSpeaker(let speaker): request.speaker = speaker
             case .style(let url): request.styleURL = url
             }
+            let finalRequest = request
             // Must precede queuing work on `engine` (TTSResidencyPolicy's
             // deadlock-safety contract). This swaps the resident model to the
             // preset's engine — including out of Dia2, which is fine: the
             // upgrade is preparation for Dialogue, not part of a pass.
-            await ttsResidency.willUse(engine)
-            let raw = try await engine.synthesize(backend: source, request: request)
+            let raw = try await workGate.withPermit(owner: .studio, operation: "prepare dialogue voice") {
+                let target = await self.speechEngine(for: source, default: self.engine)
+                if source.speechFamily == .gpu { await self.ttsResidency.willUse(target) }
+                return try await target.synthesize(backend: source, request: finalRequest)
+            }
             let samples = AudioAssembler.normalizePeak(floats: raw.samples)
             let wav = WAVEncoder.encode(pcm16: PCM16.data(from: samples),
                                         sampleRate: raw.sampleRate)
@@ -2057,6 +2199,173 @@ final class AppModel {
         _ = try? await dialoguePrefix(for: slug, aligner: makeDiaAligner(),
                                       rate: Double(BackendID.dia2.spec.defaultSampleRate))
         return nil
+    }
+
+    // MARK: - SuperTonic voices
+
+    /// A SuperTonic voice being made: which one, what's happening, how far along.
+    struct SupertonicMaking: Equatable {
+        var slug: String
+        var note: String
+        var fraction: Double?
+        /// When learning began, to estimate what's left.
+        var learningSince: Date?
+
+        /// "about 40 seconds left", once there's enough progress to go on.
+        var remaining: String? {
+            guard let learningSince, let fraction, fraction > 0.07 else { return nil }
+            let left = Date().timeIntervalSince(learningSince) * (1 - fraction) / fraction
+            return left > 75 ? "about \(Int((left / 60).rounded(.up))) minutes left"
+                : left > 8 ? "about \(Int((left / 10).rounded(.up)) * 10) seconds left" : "almost done"
+        }
+    }
+    /// How the last one ended, until someone sees it. Making runs in the background, so the toolbar
+    /// says when it's done.
+    struct SupertonicNotice: Equatable { var slug: String; var ready: Bool }
+    var supertonicNotice: SupertonicNotice?
+    private(set) var supertonicMaking: SupertonicMaking?
+    @ObservationIgnored private var supertonicTask: Task<Void, Never>?
+    /// Why the last attempt failed, and for which voice.
+    private(set) var supertonicError: (slug: String, message: String)?
+
+    /// The voice's own baked SuperTonic style, not one inherited from its base take.
+    func supertonicStyleURL(_ slug: String) -> URL? {
+        voices.renditionStyleURL(slug, engine: BackendID.supertonic.rawValue)
+    }
+
+    func cancelSupertonicVoice() { supertonicTask?.cancel() }
+
+    /// Fit a SuperTonic voice to `slug`'s recording and store it in the voice, so every SuperTonic
+    /// engine can speak it. Downloads what's missing first.
+    func makeSupertonicVoice(slug: String) {
+        guard supertonicMaking == nil else { return }
+        supertonicError = nil
+        supertonicNotice = nil
+        guard didAck(.supertonic) else {
+            pendingSynthesisAction = .supertonicVoice(slug: slug)
+            licensePromptBackend = .supertonic
+            return
+        }
+        supertonicMaking = SupertonicMaking(slug: slug, note: "Getting ready…")
+        supertonicTask = Task {
+            defer { supertonicMaking = nil; supertonicTask = nil }
+            do { try await runSupertonicVoice(slug: slug) }
+            catch is CancellationError {}
+            catch {
+                let current = supertonicMaking?.slug ?? slug
+                supertonicError = (current, describeAny(error))
+                supertonicNotice = SupertonicNotice(slug: current, ready: false)
+            }
+        }
+    }
+
+    private func runSupertonicVoice(slug: String) async throws {
+        let (meta, _) = try voices.get(slug)
+        let (refURL, refText) = try voices.supertonicRecording(slug)
+        guard let language = SupertonicVoiceMaker.language(for: meta.language) else {
+            throw AppGenerationError(message: "SuperTonic doesn't speak this voice's language.")
+        }
+        try await downloadSupertonicIfNeeded()
+        let models = StoragePaths.models
+        if !SupertonicVoiceMaker.encoderReady(in: models) {
+            supertonicMaking?.note = "Downloading the voice encoder…"
+            try await downloadHFSnapshot(
+                repo: SupertonicVoiceMaker.encoderRepo, to: SupertonicVoiceMaker.encoderFolder(in: models)
+            ) { part in Task { @MainActor in self.supertonicMaking?.fraction = part } }
+        }
+        try Task.checkCancellation()
+        supertonicMaking?.note = "Listening to the recording…"
+        supertonicMaking?.fraction = nil
+        let pieces = try await supertonicPieces(refURL: refURL, transcript: refText, language: language)
+        let modelDirectory = downloads.directory(for: .supertonic)
+        supertonicMaking?.note = "Waiting for the current job…"
+        let style = try await workGate.withPermit(owner: .studio, operation: "make SuperTonic voice") {
+            await MainActor.run {
+                self.supertonicMaking?.note = "Learning the voice…"
+                self.supertonicMaking?.fraction = 0
+                self.supertonicMaking?.learningSince = Date()
+            }
+            return try await SupertonicVoiceMaker.makeStyle(
+                audioURL: refURL, pieces: pieces, language: language,
+                modelDirectory: modelDirectory, models: models
+            ) { part in Task { @MainActor in self.supertonicMaking?.fraction = part } }
+        }
+        try Task.checkCancellation()
+        let current = supertonicMaking?.slug ?? slug   // it may have been renamed meanwhile
+        try voices.writeEngineAsset(current, engine: BackendID.supertonic.rawValue, file: "style.json", data: style)
+        supertonicNotice = SupertonicNotice(slug: current, ready: true)
+        voicesVersion += 1
+    }
+
+    /// The voices that ship in the app (the iPhone app's set), unpacked once, off the main thread.
+    private func installStarterVoices(_ defaults: UserDefaults) {
+        let packs = Bundle.main.urls(forResourcesWithExtension: "gvoice", subdirectory: nil) ?? []
+        let seeded = Set(defaults.stringArray(forKey: "starterVoicesSeeded") ?? [])
+        guard packs.contains(where: { !seeded.contains($0.deletingPathExtension().lastPathComponent) }) else { return }
+        let library = voices
+        Task {
+            let settled = await Task.detached(priority: .utility) {
+                StarterVoices.install(packs: packs, into: library, seeded: seeded)
+            }.value
+            defaults.set(settled.sorted(), forKey: "starterVoicesSeeded")
+            voicesVersion += 1
+        }
+    }
+
+    private func downloadSupertonicIfNeeded() async throws {
+        if downloads.state(for: .supertonic) == .ready { return }
+        if case .downloading = downloads.state(for: .supertonic) {} else { downloads.download(.supertonic) }
+        supertonicMaking?.note = "Downloading SuperTonic…"
+        while true {
+            try await Task.sleep(for: .milliseconds(400))
+            switch downloads.state(for: .supertonic) {
+            case .ready: return
+            case .downloading(let progress): supertonicMaking?.fraction = progress
+            case .failed(let message): throw AppGenerationError(message: "SuperTonic didn't download: \(message)")
+            case .notDownloaded: throw CancellationError()
+            }
+        }
+    }
+
+    /// Sentences cut at Whisper's word times when its model is here; otherwise the whole clip with
+    /// the voice's own transcript, which works but teaches it less about how lines end.
+    private func supertonicPieces(
+        refURL: URL, transcript: String, language: String
+    ) async throws -> [SupertonicVoiceMaker.Piece] {
+        let file = try AVAudioFile(forReading: refURL)
+        let seconds = Double(file.length) / file.processingFormat.sampleRate
+        guard seconds >= VoiceFitClips.minimumSeconds else {
+            throw AppGenerationError(message: String(
+                format: "This recording is %.0f seconds. SuperTonic needs at least %.0f, and 20 to 40 works best.",
+                seconds, VoiceFitClips.minimumSeconds))
+        }
+        if let folder = speech.wordTimingModelFolder {
+            let words = try await WhisperTranscriber(modelFolder: folder, gpuOnly: true)
+                .transcribeWords(audioURL: refURL, languageHint: language)
+                .map { AlignedWord(w: $0.text, start: $0.start, end: $0.end) }
+            let pieces = VoiceFitClips.pieces(words)
+            if !pieces.isEmpty { return pieces.map { .init(start: $0.start, end: $0.end, text: $0.text) } }
+        }
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, seconds <= 30 else {
+            throw AppGenerationError(message: text.isEmpty
+                ? "Add a transcript of the recording first."
+                : "Download a Whisper model in Settings → Speech first: a recording this long has to be cut into sentences.")
+        }
+        return [.init(start: 0, end: seconds, text: text)]
+    }
+
+    /// One spoken line in the finished voice, as WAV data.
+    func supertonicSample(slug: String) async throws -> Data {
+        guard let style = supertonicStyleURL(slug) else { throw AppGenerationError(message: "No SuperTonic voice yet.") }
+        let raw = try await workGate.withPermit(owner: .studio, operation: "SuperTonic sample") {
+            await self.ttsResidency.willUse(self.engine)
+            return try await self.engine.synthesize(
+                backend: .supertonic, request: SynthesisRequest(text: Self.bakeCarrierLine, styleURL: style))
+        }
+        await refreshEngineStatus()
+        return WAVEncoder.encode(
+            pcm16: PCM16.data(from: AudioAssembler.normalizePeak(floats: raw.samples)), sampleRate: raw.sampleRate)
     }
 
     /// The engine that can speak `slug` from what the pack carries, and how.
@@ -2101,8 +2410,10 @@ final class AppModel {
             let request = SynthesisRequest(
                 text: line, emotion: .neutral, instruct: instruct,
                 language: foundryLanguage == "auto" ? nil : foundryLanguage)
-            await ttsResidency.willUse(engine)
-            let raw = try await engine.synthesize(backend: designBackend, request: request)
+            let raw = try await workGate.withPermit(owner: .studio, operation: "design voice") {
+                await self.ttsResidency.willUse(self.engine)
+                return try await self.engine.synthesize(backend: designBackend, request: request)
+            }
             let samples = AudioAssembler.normalizePeak(floats: raw.samples)
             let wav = WAVEncoder.encode(pcm16: PCM16.data(from: samples), sampleRate: raw.sampleRate)
             let seconds = Double(samples.count) / Double(raw.sampleRate)
@@ -2158,7 +2469,8 @@ final class AppModel {
             foundryError = "Base voice '\(baseSlug)' is missing."; return
         }
         if baker.spec.needsLicenseAck && !didAck(baker) {
-            foundryError = "Generating with \(baker.rawValue) needs its license — acknowledge it in Settings → Models first."
+            pendingSynthesisAction = .expressionVariants(baseSlug: baseSlug, expressions: expressions, baker: baker)
+            licensePromptBackend = baker
             return
         }
         guard downloads.state(for: baker) == .ready else {
@@ -2203,8 +2515,10 @@ final class AppModel {
                                        refText: baseRefText,
                                        exaggerationOverride: expr.chatterboxExaggeration)
                 let bakeEngine = speechEngine(for: baker, default: engine)
-                if baker.speechFamily == .gpu { await ttsResidency.willUse(bakeEngine) }
-                let raw = try await bakeEngine.synthesize(backend: baker, request: request)
+                let raw = try await workGate.withPermit(owner: .studio, operation: "bake expression") {
+                    if baker.speechFamily == .gpu { await self.ttsResidency.willUse(bakeEngine) }
+                    return try await bakeEngine.synthesize(backend: baker, request: request)
+                }
                 let samples = AudioAssembler.normalizePeak(floats: raw.samples)
                 let wav = WAVEncoder.encode(pcm16: PCM16.data(from: samples), sampleRate: raw.sampleRate)
                 try voices.saveAt(slug: "\(baseSlug)-\(expr.rawValue)",
@@ -2237,7 +2551,8 @@ final class AppModel {
     private func describe(_ error: EngineError) -> String {
         switch error {
         case .licenseAckRequired(let backend):
-            return "Acknowledge the \(backend.rawValue) license in Settings → Models first."
+            licensePromptBackend = backend
+            return "Accept the \(backend.rawValue) license, then try again."
         case .refAudioRequired:
             return "This model needs a reference voice."
         case .generationFailed(_, let message):
@@ -2286,6 +2601,7 @@ final class AppModel {
             engine: engine, voices: voices, defaultBackend: backend,
             defaultLLM: resolvedServerDefaultLLM(),
             log: apiLog,
+            modelWorkPermit: workGate,
             neuralEngine: neuralSpeechEngine,
             // Live reads (not captured values): the Settings pickers take
             // effect on the next request without rebuilding the server.
@@ -2336,23 +2652,26 @@ final class AppModel {
     /// Loads the Neural Engine voice in the background and prepares the voice the API will most likely be asked
     /// for (the server's default voice, else the selected one), so the first `qwen3-0.6b-ane` / `qwen3-1.7b-ane`
     /// request does not pay the ~44 s of Core ML load, voice preparation and first-call compilation. The build it
-    /// warms is the selected backend when that is a Neural Engine one, else the 0.6B, else the 1.7B (whichever
-    /// has an installed set). Does nothing when the model
+    /// warms is the selected backend when that is a Qwen Neural Engine one; the headless server falls back to the
+    /// 0.6B, else the 1.7B (whichever has an installed set). Does nothing when the model
     /// set is not installed, when the `prewarmNeuralSpeech` default is off, or while a warm-up is already running.
     /// Low priority, off the main actor, cancelled by `shutdownForExit`; its wall time is logged (category prewarm).
     /// The Neural Engine backend to warm: the selected one if its set is installed, else the first installed one.
-    func neuralPrewarmBackend() -> BackendID? {
-        let order = ([backend].filter(\.isQwenANE)) + [BackendID.qwen06BANE, .qwen17BANE]
+    /// `anyInstalled` is for the headless server, where nobody is waiting on another engine. In the app only the
+    /// selected engine is worth it: warming holds the work gate, so loading a model nobody picked used to keep the
+    /// first line waiting for minutes.
+    func neuralPrewarmBackend(anyInstalled: Bool = false) -> BackendID? {
+        let order = [backend].filter(\.isQwenANE) + (anyInstalled ? [BackendID.qwen06BANE, .qwen17BANE] : [])
         return order.first { QwenANEModelSet.of($0).flatMap { try? $0.resolve() } != nil }
     }
 
-    func prewarmNeuralSpeech() {
+    func prewarmNeuralSpeech(anyInstalled: Bool = false) {
         guard neuralPrewarm == nil,
               UserDefaults.standard.object(forKey: "prewarmNeuralSpeech") as? Bool ?? true,
-              let warmBackend = neuralPrewarmBackend() else { return }
+              let warmBackend = neuralPrewarmBackend(anyInstalled: anyInstalled) else { return }
         let candidates = [serverDefaultVoice, selectedVoiceSlug ?? ""].filter { !$0.isEmpty }
         let voices = voices, neural = neuralSpeechEngine
-        neuralPrewarm = Task.detached(priority: .background) { [weak self] in
+        neuralPrewarm = Task.detached(priority: .background) { [weak self, workGate] in
             let start = Date()
             var request = SynthesisRequest(text: "Ready.", emotion: .neutral, speed: 1.0)
             var slug: String? = nil
@@ -2364,7 +2683,8 @@ final class AppModel {
                 }
             }
             do {
-                try await neural.warm(backend: warmBackend, request: request)
+                try await Self.warmNeuralSpeech(
+                    warmBackend, request: request, engine: neural, gate: workGate)
                 AppLog.prewarm.log("neural speech ready in \(String(format: "%.1f", Date().timeIntervalSince(start)), privacy: .public)s (voice \(slug ?? "none", privacy: .public))")
             } catch is CancellationError {
                 AppLog.prewarm.log("neural speech warm-up cancelled")
@@ -2372,6 +2692,14 @@ final class AppModel {
                 AppLog.prewarm.error("neural speech warm-up failed: \(String(describing: error), privacy: .public)")
             }
             await MainActor.run { self?.neuralPrewarm = nil }
+        }
+    }
+
+    nonisolated static func warmNeuralSpeech(
+        _ backend: BackendID, request: SynthesisRequest, engine: GloamEngine, gate: AppWorkGate
+    ) async throws {
+        _ = try await gate.withPermit(owner: .studio, operation: "warm neural speech") {
+            try await engine.warm(backend: backend, request: request)
         }
     }
 
@@ -2407,7 +2735,7 @@ final class AppModel {
             try await newServer.start(port: port)
             server = newServer
             serverError = nil
-            prewarmNeuralSpeech()
+            prewarmNeuralSpeech(anyInstalled: true)
         } catch {
             server = nil
             serverError = error.localizedDescription
@@ -2418,6 +2746,8 @@ final class AppModel {
     /// models. Both the GUI termination handshake and headless signals use
     /// this path so process teardown never races an in-flight Metal command.
     func shutdownForExit() async {
+        news?.maker?.shutdown()
+        news?.player?.unload()
         chat.stop()
         neuralPrewarm?.cancel()
         await server?.stop()

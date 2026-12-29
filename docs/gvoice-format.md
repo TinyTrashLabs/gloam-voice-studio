@@ -160,6 +160,14 @@ accepted. Pocket needs no transcript, so its `text` is empty. For
 is the section, `derivedFrom.audio` is `engines/qwen3-0.6b/ref.wav`,
 `startSeconds`/`endSeconds` its span, and the codes are computed FROM it.
 
+`supertonic` is the other way round. Its voice (`style.json`) is learned from the
+recording ahead of time, and learns better from 20 to 60 s than from the short read
+other engines like. So its folder MAY hold a LONGER recording than the master, as
+`ref.wav`, with its words in `voice.json`. `derivedFrom.joined` lists the pack's
+recordings it was put together from, and `sourceSha256` is still the master's hash:
+if the master has been replaced, ignore the longer recording. Renders never read it;
+it is only for making the voice again.
+
 The section is stored as **real audio**, not as offsets into the master:
 offsets would force every implementation to reproduce the cut — including its
 edge fade — sample for sample. It is written at the reference standard
@@ -460,7 +468,7 @@ key. The canonical member is `avatar.png` at the pack root.
 | `name` | yes | Human-readable display name. The only truly required payload. |
 | `slug` | no | The producing library's own slug for the voice. Informational only — see "What import does NOT preserve" below; a reader MUST NOT rely on it as a stable cross-library identifier. |
 | `createdAt` | no | RFC 3339 UTC, from the producing library. Informational only, same caveat as `slug`. |
-| `variants` | no | Ordered variant keys. `base` is semantically first regardless of list position — see Rule 4. |
+| `variants` | no | Ordered variant keys. `base` is semantically first regardless of list position — see Rule 5. |
 | `language` | no | BCP-47 default language of the voice, i.e. of its `base` take (`"en"`). A bilingual voice keeps one take per language: `base` in this language and a variant per other language, tagged with `source[variant].language`. A host app SHOULD let a host pick among the voice's languages and default to this one. Readers that ignore it lose nothing renderable, so adding it did NOT bump `gvoice`. |
 | `pace` | no | Delivery pace, `1.0` = the reference's own pace. Absent means `1.0`. A property of the VOICE: a slow, deliberate reference needs ~1.7 to sound like radio while a brisk one is right at 1.0, so no single app-wide setting serves both. A reader that ignores it renders at the reference's own pace, which is always a valid reading. |
 | `gain` | no | Per-voice loudness trim in **dB**, applied to rendered OUTPUT. Absent means 0 — the voice sits exactly where the reference loudness standard put it. Readers MUST clamp to ±12 dB and MUST treat a non-finite value as absent. Exists because the standard makes every reference MEASURE the same (−17.0 LUFS, K-weighted) but cannot settle how a voice SITS in a mix: two references at an identical level still differ by timbre and delivery. It belongs to the voice rather than the listener for the same reason `pace` does — so a recipient hears it at the level its maker chose instead of re-dialling it. Applied to output, never baked into `ref.wav`: baking would move the asset off the standard, so the next measurement would "correct" it straight back. A reader that ignores this key gets the standard's level, which is a valid reading, so adding it does NOT bump `gvoice`. |
@@ -542,7 +550,16 @@ what an implementation MUST do to conform.
    lists keys in. `variants` order is untrusted input; a reader MUST resolve
    `base` first internally no matter where it appears in that list.
 
-4. **Variants travel with the pack.** Emotion/style variants are *inside* one
+4. **Sizes are counted, not believed.** A pack is untrusted input and a zip's
+   declared sizes are attacker-controlled (a member claiming 1 byte can
+   inflate to gigabytes), so a reader MUST enforce its limits on the bytes it
+   actually inflates. The Swift reader allows at most 1000 entries, a 1 MB
+   `manifest.json` (larger is an invalid pack), 200 MB per member (larger is
+   "oversized" under Rule 1: that asset is skipped) and 512 MB inflated per
+   import in all (past that the import fails, and — Rule 3 — installs
+   nothing). Real packs are a few KB of manifest and 1–12 MB in total.
+
+5. **Variants travel with the pack.** Emotion/style variants are *inside* one
    pack, not sibling slugs. A reader that resolves `<slug>-<emotion>` from its
    own library MUST still export those takes into the parent pack's
    `variants`, or the emotional range is silently lost in transit. `base` is

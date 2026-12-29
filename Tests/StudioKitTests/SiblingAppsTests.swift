@@ -34,6 +34,15 @@ final class SiblingAppsTests: XCTestCase {
         XCTAssertEqual(Set(tokens).count, tokens.count)
     }
 
+    /// One App Store record covers both platforms, so on a Mac its link would
+    /// open the Mac app's own page. The iPhone app has to go through the site.
+    func testIPhoneAppLinksToTheSiteNotTheSharedStoreRecord() throws {
+        let app = try XCTUnwrap(SiblingApps.all.first { $0.id == "studio-iphone" })
+        let url = SiblingApps.link(app, campaign: .helpMenu)
+        XCTAssertEqual(url.host, "gloam.fm")
+        XCTAssertEqual(url.path, "/studio")
+    }
+
     func testCatalogIsWellFormed() {
         XCTAssertFalse(SiblingApps.all.isEmpty)
         let ids = SiblingApps.all.map(\.id)

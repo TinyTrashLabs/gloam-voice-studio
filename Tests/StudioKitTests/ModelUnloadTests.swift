@@ -92,6 +92,8 @@ final class ModelUnloadTests: XCTestCase, @unchecked Sendable {
     private func unload(_ client: some TestClientProtocol, body: String?,
                         headers: HTTPFields = [:],
                         check: @escaping (TestResponse, [String: Any]) async throws -> Void) async throws {
+        var headers = headers
+        if headers[.contentType] == nil { headers[.contentType] = "application/json" }
         try await client.execute(uri: "/v1/models/unload", method: .post, headers: headers,
                                  body: body.map { ByteBuffer(string: $0) }) { response in
             let json = (try? JSONSerialization.jsonObject(with: Data(buffer: response.body))
@@ -267,6 +269,7 @@ final class ModelUnloadTests: XCTestCase, @unchecked Sendable {
              "params":{"name":"unload_models","arguments":{"target":"tts"}}}
             """#
             try await client.execute(uri: "/mcp", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: rpc)) { response in
                 XCTAssertEqual(response.status, .ok)
                 let reply = try JSONSerialization.jsonObject(
@@ -283,6 +286,7 @@ final class ModelUnloadTests: XCTestCase, @unchecked Sendable {
              "params":{"name":"unload_models","arguments":{"target":"gpu"}}}
             """#
             try await client.execute(uri: "/mcp", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: bad)) { response in
                 let reply = try JSONSerialization.jsonObject(
                     with: Data(buffer: response.body)) as? [String: Any]

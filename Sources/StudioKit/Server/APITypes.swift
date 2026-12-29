@@ -42,7 +42,7 @@ public let breezeLicenseNotice =
 /// would have shown any newly gated backend the Fish license.
 public func licenseNotice(for backend: BackendID) -> String {
     switch backend {
-    case .supertonic: supertonicLicenseNotice
+    case .supertonic, .supertonicANE: supertonicLicenseNotice
     case .breezeTTS2: breezeLicenseNotice
     default: fishLicenseNotice
     }
@@ -51,7 +51,7 @@ public func licenseNotice(for backend: BackendID) -> String {
 /// The license's name, for the acknowledgement sheet's title.
 public func licenseTitle(for backend: BackendID) -> String {
     switch backend {
-    case .supertonic: "SuperTonic — BigScience Open RAIL-M License"
+    case .supertonic, .supertonicANE: "SuperTonic — BigScience Open RAIL-M License"
     case .breezeTTS2: "Breeze TTS 2 — BreezeBlue Research and Non-Commercial License"
     default: "Fish Audio Research License"
     }
@@ -60,7 +60,7 @@ public func licenseTitle(for backend: BackendID) -> String {
 /// A few words for the Settings → Models size line.
 public func licenseSummary(for backend: BackendID) -> String {
     switch backend {
-    case .supertonic: "Open RAIL-M use restrictions"
+    case .supertonic, .supertonicANE: "Open RAIL-M use restrictions"
     case .breezeTTS2: "non-commercial license (output too)"
     default: "research/personal license"
     }
@@ -334,6 +334,9 @@ public struct APIDependencies: Sendable {
     public let defaultLLM: LLMBackendID?
     public let log: APILog
     public let gate: RequestGate
+    /// App-wide memory-work admission, distinct from the API's bounded request
+    /// queue. The host injects one shared gate used by every app surface.
+    public let modelWorkPermit: any ModelWorkPermitting
     /// A second engine that renders only Neural Engine backends (`BackendID.speechFamily == .neuralEngine`),
     /// with its own task chain and its own gate, so a `qwen3-0.6b-ane` request and a GPU request render at
     /// the same time instead of queueing behind one another. nil = one lane: everything goes through `engine`
@@ -386,6 +389,7 @@ public struct APIDependencies: Sendable {
                 defaultLLM: LLMBackendID? = nil,
                 log: APILog = APILog(),
                 gate: RequestGate = RequestGate(maxConcurrent: 1, maxQueued: 3),
+                modelWorkPermit: any ModelWorkPermitting = ImmediateModelWorkPermit(),
                 neuralEngine: GloamEngine? = nil,
                 neuralGate: RequestGate = RequestGate(maxConcurrent: 1, maxQueued: 3),
                 defaultVoice: @escaping @Sendable () -> String = { "" },
@@ -405,6 +409,7 @@ public struct APIDependencies: Sendable {
         self.defaultLLM = defaultLLM
         self.log = log
         self.gate = gate
+        self.modelWorkPermit = modelWorkPermit
         self.neuralEngine = neuralEngine
         self.neuralGate = neuralGate
         self.defaultVoice = defaultVoice

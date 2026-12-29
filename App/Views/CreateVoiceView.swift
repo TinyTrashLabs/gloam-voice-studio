@@ -109,10 +109,16 @@ struct CreateVoiceView: View {
             generateBar
             if let err = model.foundryError { errorText(err) }
             if !model.foundryCandidates.isEmpty { candidatesSection }
-            if let slug = model.lastSavedFoundrySlug { manageVariantsPanel(targetSlug: slug, note: true) }
+            if let slug = model.lastSavedFoundrySlug {
+                SupertonicVoiceCard(slug: slug, player: player)
+                manageVariantsPanel(targetSlug: slug, note: true)
+            }
         case .record:
             recordCard
-            if let slug = model.lastSavedFoundrySlug { manageVariantsPanel(targetSlug: slug, note: true) }
+            if let slug = model.lastSavedFoundrySlug {
+                SupertonicVoiceCard(slug: slug, player: player)
+                manageVariantsPanel(targetSlug: slug, note: true)
+            }
         }
     }
 
@@ -287,6 +293,7 @@ struct CreateVoiceView: View {
         }
         editIdentityCard(slug)
         editReferenceCard(slug)
+        VoiceEnginesCard(slug: slug, player: player)
         manageVariantsPanel(targetSlug: slug, note: false)
         if let err = editError { errorText(err) }
         if let err = model.foundryError { errorText(err) }
@@ -354,7 +361,7 @@ struct CreateVoiceView: View {
             HStack(spacing: 10) {
                 if let url = try? model.voices.get(slug).refURL {
                     Button(player.playingID == "ref-\(slug)" ? "Stop" : "Play reference") {
-                        player.toggle(id: "ref-\(slug)", url: url)
+                        player.toggle(id: "ref-\(slug)", url: url, focus: model.audioFocus)
                     }
                 }
                 Button("Replace…") { audioImporter = true }
@@ -471,6 +478,7 @@ struct CreateVoiceView: View {
 /// toggle revealing the prompt that produced it and a button to reload that
 /// prompt into the editable fields above.
 private struct FoundryCandidateRow: View {
+    @Environment(AppModel.self) private var model
     let candidate: FoundryCandidate
     let player: PreviewPlayer
     let onSave: () -> Void
@@ -486,7 +494,7 @@ private struct FoundryCandidateRow: View {
                     Text(String(format: "%.1fs", candidate.seconds))
                         .font(.system(.caption, design: .monospaced)).foregroundStyle(Brand.fgDim)
                     Button(player.playingID == candidate.id ? "Stop" : "Play") {
-                        player.toggle(id: candidate.id, data: candidate.wavData)
+                        player.toggle(id: candidate.id, data: candidate.wavData, focus: model.audioFocus)
                     }.accessibilityIdentifier("foundry-play")
                     Button {
                         expanded.toggle()

@@ -36,6 +36,7 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
                      _ body: String) async throws -> [String: Any] {
         var result: [String: Any] = [:]
         try await client.execute(uri: "/mcp", method: .post,
+                                 headers: [.contentType: "application/json"],
                                  body: ByteBuffer(string: body)) { resp in
             XCTAssertEqual(resp.status, .ok)
             result = try JSONSerialization.jsonObject(
@@ -92,6 +93,7 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
         let app = makeApp(listen: { _, _, _ in "hello over http" })
         try await app.test(.router) { client in
             try await client.execute(uri: "/listen", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: "{}")) { resp in
                 XCTAssertEqual(resp.status, .ok)
                 let json = try JSONSerialization.jsonObject(
@@ -111,6 +113,7 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/listen", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"maxSeconds":5,"silenceSeconds":0.8,"language":"es"}"#)
             ) { resp in
                 XCTAssertEqual(resp.status, .ok)
@@ -131,6 +134,7 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
         })
         try await app.test(.router) { client in
             try await client.execute(uri: "/listen", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: "{}")) { resp in
                 XCTAssertEqual(resp.status, .ok)
             }
@@ -146,6 +150,7 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
         let app = makeApp(listen: { _, _, _ in throw Boom() })
         try await app.test(.router) { client in
             try await client.execute(uri: "/listen", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: "{}")) { resp in
                 XCTAssertEqual(resp.status, .internalServerError)
                 let json = try JSONSerialization.jsonObject(
@@ -153,6 +158,64 @@ final class STTRouteTests: XCTestCase, @unchecked Sendable {
                 XCTAssertNotNil(json?["detail"] as? String)
             }
         }
+    }
+
+    // MARK: clamping (a huge maxSeconds trapped Duration.seconds and killed the app)
+
+    func testListenLimitsClamp() {
+        typealias L = ListenLimits
+        XCTAssertTrue(L.clamp(maxSeconds: nil, silenceSeconds: nil) == (30, 1.2))
+        XCTAssertTrue(L.clamp(maxSeconds: .nan, silenceSeconds: .nan) == (30, 1.2))
+        XCTAssertTrue(L.clamp(maxSeconds: 1e25, silenceSeconds: 1e25) == (120, 10))
+        XCTAssertTrue(L.clamp(maxSeconds: .infinity, silenceSeconds: .infinity) == (120, 10))
+        XCTAssertTrue(L.clamp(maxSeconds: -.infinity, silenceSeconds: -5) == (1, 0.2))
+        XCTAssertTrue(L.clamp(maxSeconds: 0, silenceSeconds: 0) == (1, 0.2))
+        XCTAssertTrue(L.clamp(maxSeconds: 45, silenceSeconds: 2.5) == (45, 2.5))
+        // Every clamped value is safe to turn into a Duration.
+        for v in [1e308, -1e308, Double.greatestFiniteMagnitude] {
+            let c = L.clamp(maxSeconds: v, silenceSeconds: v)
+            _ = Duration.seconds(c.maxSeconds) + Duration.seconds(c.silenceSeconds)
+        }
+    }
+
+    func testPostListenClampsHostileOptions() async throws {
+        let received = Received()
+        let app = makeApp(listen: { maxSeconds, silenceSeconds, language in
+            await received.set(maxSeconds: maxSeconds, silenceSeconds: silenceSeconds,
+                               language: language)
+            return "ok"
+        })
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/listen", method: .post,
+                headers: [.contentType: "application/json"],
+                body: ByteBuffer(string: #"{"maxSeconds":1e25,"silenceSeconds":-3}"#)
+            ) { resp in
+                XCTAssertEqual(resp.status, .ok)
+            }
+        }
+        let got = await received.value
+        XCTAssertEqual(got.maxSeconds, 120)
+        XCTAssertEqual(got.silenceSeconds, 0.2)
+    }
+
+    func testListenToolClampsHostileOptions() async throws {
+        let received = Received()
+        let app = makeApp(listen: { maxSeconds, silenceSeconds, language in
+            await received.set(maxSeconds: maxSeconds, silenceSeconds: silenceSeconds,
+                               language: language)
+            return "ok"
+        })
+        try await app.test(.router) { client in
+            let reply = try await self.rpc(client, """
+            {"jsonrpc":"2.0","id":3,"method":"tools/call",
+             "params":{"name":"listen","arguments":{"maxSeconds":1e25,"silenceSeconds":1e9}}}
+            """)
+            XCTAssertEqual((reply["result"] as? [String: Any])?["isError"] as? Bool, false)
+        }
+        let got = await received.value
+        XCTAssertEqual(got.maxSeconds, 120)
+        XCTAssertEqual(got.silenceSeconds, 10)
     }
 
     private actor Received {

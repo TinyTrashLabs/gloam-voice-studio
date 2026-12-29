@@ -113,7 +113,7 @@ public final class MisakiPhonemizer: PhonemizerProviding, @unchecked Sendable {
     /// Converts one clause of misaki phoneme output to espeak-ng-shaped IPA.
     /// Words (space-separated chunks) are processed independently so
     /// word-boundary rules can't bleed across words.
-    static func remapToEspeakIPA(_ misaki: String) -> String {
+    public static func remapToEspeakIPA(_ misaki: String) -> String {
         let words = misaki
             .split(separator: " ", omittingEmptySubsequences: true)
             .map { remapWord(String($0)) }

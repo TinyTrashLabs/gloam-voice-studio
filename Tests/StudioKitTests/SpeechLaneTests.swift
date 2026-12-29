@@ -124,7 +124,7 @@ final class SpeechLaneTests: XCTestCase, @unchecked Sendable {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 for m in models {
                     group.addTask {
-                        try await client.execute(uri: "/v1/audio/speech", method: .post, body: self.body(m, stream: stream)) { r in
+                        try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: self.body(m, stream: stream)) { r in
                             XCTAssertEqual(r.status, .ok, "\(m.rawValue)")
                             XCTAssertGreaterThan(r.body.readableBytes, 44)
                         }
@@ -139,7 +139,10 @@ final class SpeechLaneTests: XCTestCase, @unchecked Sendable {
     func testFamilies() {
         XCTAssertEqual(BackendID.qwen06BANE.speechFamily, .neuralEngine)
         XCTAssertEqual(BackendID.qwen17BANE.speechFamily, .neuralEngine)
-        for b in BackendID.allCases where !b.isQwenANE { XCTAssertEqual(b.speechFamily, .gpu, b.rawValue) }
+        XCTAssertEqual(BackendID.supertonicANE.speechFamily, .neuralEngine)
+        for b in BackendID.allCases where !b.isQwenANE && b != .supertonicANE {
+            XCTAssertEqual(b.speechFamily, .gpu, b.rawValue)
+        }
     }
 
     func testANEAndMLXRequestsOverlap() async throws {
@@ -239,7 +242,7 @@ final class SpeechLaneTests: XCTestCase, @unchecked Sendable {
                                 defaultBackend: .qwen06BMobile, neuralEngine: GloamEngine(provider: warm))
         try await Application(router: APIRouter.build(d)).test(.router) { client in
             let ok = ByteBuffer(string: #"{"model":"qwen3-0.6b-ane","voice":"titan"}"#)
-            try await client.execute(uri: "/v1/audio/warmup", method: .post, body: ok) { r in
+            try await client.execute(uri: "/v1/audio/warmup", method: .post, headers: [.contentType: "application/json"], body: ok) { r in
                 XCTAssertEqual(r.status, .ok)
                 let json = try? JSONSerialization.jsonObject(with: Data(buffer: r.body)) as? [String: Any]
                 XCTAssertEqual(json?["model"] as? String, "qwen3-0.6b-ane")
@@ -247,9 +250,9 @@ final class SpeechLaneTests: XCTestCase, @unchecked Sendable {
                 XCTAssertNotNil(json?["seconds"] as? Double)
             }
             let bad = ByteBuffer(string: #"{"model":"qwen3-0.6b-ane","voice":"nobody"}"#)
-            try await client.execute(uri: "/v1/audio/warmup", method: .post, body: bad) { XCTAssertEqual($0.status, .badRequest) }
+            try await client.execute(uri: "/v1/audio/warmup", method: .post, headers: [.contentType: "application/json"], body: bad) { XCTAssertEqual($0.status, .badRequest) }
             let none = ByteBuffer(string: #"{"model":"qwen3-0.6b-ane"}"#)
-            try await client.execute(uri: "/v1/audio/warmup", method: .post, body: none) { XCTAssertEqual($0.status, .badRequest) }
+            try await client.execute(uri: "/v1/audio/warmup", method: .post, headers: [.contentType: "application/json"], body: none) { XCTAssertEqual($0.status, .badRequest) }
         }
         let calls = warm.model.warmed
         XCTAssertEqual(calls.count, 1)

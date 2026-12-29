@@ -65,7 +65,7 @@ struct HistoryView: View {
                                 .controlSize(.small)
                             Button {
                                 if let url = try? model.history.wavURL(entry.id) {
-                                    player.toggle(id: entry.id, url: url)
+                                    player.toggle(id: entry.id, url: url, focus: model.audioFocus)
                                 }
                             } label: {
                                 Image(systemName: player.playingID == entry.id ? "stop.fill" : "play.fill")

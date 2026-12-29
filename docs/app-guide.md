@@ -1,8 +1,7 @@
 # App Guide
 
-Gloam Voice Studio has four sections, switched in the toolbar (⌘1–⌘4):
-**Studio | Create Voice | Chat | Dialogue**. The sidebar's voice library is
-shared by all four.
+Use the toolbar or ⌘1–⌘5 to switch between Studio, Create Voice, Chat, Dialogue,
+and News. When enabled, Lab is available with ⌘6.
 
 ## Voices and the library
 
@@ -15,6 +14,9 @@ acted emotion variants). Voices live in the sidebar:
   disclosure with a count badge.
 - **Renaming is safe**: chats, emotion variants, and selection follow the
   voice automatically.
+- **Seven voices come with the app**: Benson, Billie, Dot, Jeff, Marcus, Ms. Hart and
+  Sonny, each with a picture, five moods and Spanish. SuperTonic, Qwen, LuxTTS and
+  Pocket can speak them. Delete one and it stays deleted.
 - Import `.gvoice` packs or browse the free voice catalog from the sidebar
   header buttons.
 
@@ -98,6 +100,11 @@ backend. Takes land in the History drawer (⌘Y) for replay, A/B, and export.
   without a hand-run conversion got "lux-tts weights are not installed"; it
   downloads like any other model now.
 
+- `supertonic` / `supertonic-3-ane` — ten built-in voices, plus voices you make
+  from a recording (see Create Voice). Very fast, on the GPU or the Neural Engine.
+  Long text is spoken in pieces of a few sentences so it isn't rushed. Emotion
+  chips don't apply.
+
 ## Create Voice
 
 One page, two paths, switched at the top:
@@ -110,6 +117,17 @@ One page, two paths, switched at the top:
   asks for System Audio Recording permission on first use). Multiple clips
   combine into one steadier reference; transcripts auto-fill via on-device
   Whisper and stay editable.
+
+A saved voice can also be made into a **SuperTonic voice**, on the save page or
+later under **Engines** when you edit the voice. It takes about a minute and runs
+in the background; the toolbar shows how far along it is. Use 20 to 40 seconds of
+clean speech: the app warns you when a recording is short, noisy or muffled,
+because the voice would come out that way too. The first one downloads a small
+speech encoder and asks you to accept SuperTonic's license. The result works with
+both `supertonic` and `supertonic-3-ane`, and travels in the voice's `.gvoice`
+pack. These voices sound like the speaker, but can crack a little or sound hoarse.
+
+**Engines** also shows which engines can speak the voice, and what the others need.
 
 Only clone voices you have the right to use. After saving, the variants panel
 offers acted emotion bakes (`<voice>-excited`, …) used by Studio's emotion
@@ -190,6 +208,20 @@ said), max padding for the beat between turns, and a keep-prefix-audio toggle
 that prepends the conditioning clips so you can hear what the model was given.
 
 Play the take, or export it as a WAV.
+
+## News (beta)
+
+News needs one installed speech model. The voices are already in your library, so a small model such as SuperTonic or Kokoro is enough. Dot reads until you pick someone else.
+
+Open **News** with **⌘5**. Follow a starter topic, add an RSS or Atom site, or paste a story link. News shows the outlet and distinguishes feed text from a preview. Publisher-only stories open at the source. You can search stories, sites, and your Heard library from News.
+
+Choose a 2-, 5-, or 10-minute briefing, or make an episode from an individual story. **Whole story** tries the eligible feed text or explicitly opens the article for reading. If complete text is unavailable, the episode identifies the preview or headline it can read. Eligible stories also offer 1-, 2-, and 5-minute **AI summaries** when the selected local chat model is ready. Briefings can use headlines without a chat model.
+
+In **Who reads**, assign a main voice and voices for individual topics. Every episode uses one installed speech backend that supports its assigned voices. If there is a conflict, change the assignments or install a compatible backend. **Making** shows queued and rendering jobs and offers cancel and retry. You can start playing once the first story is ready.
+
+Finished episodes land in **Heard**. Search, replay, star, or move episodes to Trash. The mini-player stays available when you switch sections. Open it for the chapter list, seeking, and playback speed. The library protects starred and unplayed episodes. It prunes eligible played episodes after 14 days or as needed within its 5 GB limit.
+
+News connects to followed sites and eligible article pages. Summaries and speech run on your Mac. Episode audio stays in the app’s private News library. Episodes are made on demand.
 
 ## Settings
 

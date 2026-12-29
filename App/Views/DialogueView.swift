@@ -658,7 +658,7 @@ struct DialogueView: View {
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(Brand.fgDim)
                     Button(player.playingID == "dialogue" ? "Pause" : "Play") {
-                        player.togglePlayback(id: "dialogue", data: wav)
+                        player.togglePlayback(id: "dialogue", data: wav, focus: model.audioFocus)
                     }
                     .accessibilityIdentifier("dialogue-play")
                     Button("Export…") {

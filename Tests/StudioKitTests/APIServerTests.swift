@@ -86,6 +86,7 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
             // create
             let create = #"{"name":"Cruz","refAudio":"AAEC","refText":"hi"}"#
             try await client.execute(uri: "/voices", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: create)) { response in
                 XCTAssertEqual(response.status, .ok)
                 let body = try self.json(response.body)
@@ -93,6 +94,7 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
             }
             // duplicate → 409 {"detail": ...}
             try await client.execute(uri: "/voices", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: create)) { response in
                 XCTAssertEqual(response.status, .conflict)
                 XCTAssertEqual(try self.json(response.body)["detail"] as? String,
@@ -101,6 +103,7 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
             // bad base64 → 400
             try await client.execute(
                 uri: "/voices", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"name":"X","refAudio":"@@@"}"#)) { response in
                 XCTAssertEqual(response.status, .badRequest)
                 XCTAssertEqual(try self.json(response.body)["detail"] as? String,
@@ -109,6 +112,7 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
             // empty name → 400
             try await client.execute(
                 uri: "/voices", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"name":"  ","refAudio":"AAEC"}"#)) { response in
                 XCTAssertEqual(response.status, .badRequest)
                 XCTAssertEqual(try self.json(response.body)["detail"] as? String,
@@ -121,12 +125,14 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
             }
             // patch refText
             try await client.execute(uri: "/voices/cruz", method: .patch,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: #"{"refText":"new"}"#)) { response in
                 XCTAssertEqual(response.status, .ok)
                 XCTAssertEqual(try self.json(response.body)["refText"] as? String, "new")
             }
             // patch unknown → 404
             try await client.execute(uri: "/voices/nope", method: .patch,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: "{}")) { response in
                 XCTAssertEqual(response.status, .notFound)
                 XCTAssertEqual(try self.json(response.body)["detail"] as? String,
@@ -152,9 +158,11 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
         try await app().test(.router) { client in
             let create = #"{"name":"Cruz","refAudio":"AAEC","refText":"hi"}"#
             try await client.execute(uri: "/voices", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: create)) { _ in }
             let speech = #"{"input":"hello world","model":"chatterbox-turbo","voice":"cruz"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: speech)) { response in
                 XCTAssertEqual(response.status, .ok)
                 XCTAssertEqual(response.headers[.contentType], "audio/wav")
@@ -171,6 +179,7 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
             // naming what was asked for, not a silent unconditioned take.
             let speech = #"{"input":"hello","voice":"alloy"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: speech)) { response in
                 XCTAssertEqual(response.status, .badRequest)
                 XCTAssertEqual(try self.json(response.body)["detail"] as? String,
@@ -185,9 +194,11 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
             // the license gate is what answers.
             let create = #"{"name":"Cruz","refAudio":"AAEC","refText":"hi"}"#
             try await client.execute(uri: "/voices", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: create)) { _ in }
             let speech = #"{"input":"hello","model":"fish-s2-pro","voice":"cruz"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: speech)) { response in
                 XCTAssertEqual(response.status, .forbidden)
                 XCTAssertEqual(try self.json(response.body)["detail"] as? String,
@@ -200,9 +211,11 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
         try await app().test(.router) { client in
             let create = #"{"name":"Cruz","refAudio":"AAEC","refText":"hi"}"#
             try await client.execute(uri: "/voices", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: create)) { _ in }
             let speech = #"{"input":"hello","model":"breeze-tts-2","voice":"cruz"}"#
             try await client.execute(uri: "/v1/audio/speech", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: speech)) { response in
                 XCTAssertEqual(response.status, .forbidden)
                 XCTAssertEqual(try self.json(response.body)["detail"] as? String,
@@ -215,6 +228,7 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
         try await app().test(.router) { client in
             try await client.execute(
                 uri: "/v1/audio/speech", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"input":"x","response_format":"mp3"}"#)) { response in
                 XCTAssertEqual(response.status, .badRequest)
                 XCTAssertEqual(try self.json(response.body)["detail"] as? String,
@@ -222,6 +236,7 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
             }
             try await client.execute(
                 uri: "/v1/audio/speech", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"input":"  "}"#)) { response in
                 XCTAssertEqual(response.status, .badRequest)
                 XCTAssertEqual(try self.json(response.body)["detail"] as? String,
@@ -317,6 +332,7 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
         try await app().test(.router) { client in
             let create = #"{"name":"Cruz","refAudio":"AAEC","refText":"hi"}"#
             try await client.execute(uri: "/voices", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: create)) { _ in }
             var pack = Data()
             try await client.execute(uri: "/voices/cruz/export", method: .get) { response in
@@ -331,6 +347,7 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
             let importBody = try JSONSerialization.data(
                 withJSONObject: ["data": pack.base64EncodedString()])
             try await client.execute(uri: "/voices/import", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(data: importBody)) { response in
                 XCTAssertEqual(response.status, .ok)
                 XCTAssertEqual(try self.json(response.body)["slug"] as? String, "cruz")
@@ -339,6 +356,7 @@ final class APIServerTests: XCTestCase, @unchecked Sendable {
             let bad = try JSONSerialization.data(
                 withJSONObject: ["data": Data([1, 2, 3]).base64EncodedString()])
             try await client.execute(uri: "/voices/import", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(data: bad)) { response in
                 XCTAssertEqual(response.status, .badRequest)
                 let detail = try self.json(response.body)["detail"] as? String ?? ""
