@@ -97,6 +97,11 @@ backend. Takes land in the History drawer (⌘Y) for replay, A/B, and export.
   without a hand-run conversion got "lux-tts weights are not installed"; it
   downloads like any other model now.
 
+- `supertonic` / `supertonic-3-ane` — ten built-in voices, plus voices you make
+  from a recording (see Create Voice). Very fast, on the GPU or the Neural Engine.
+  Long text is spoken in pieces of a few sentences so it isn't rushed. Emotion
+  chips don't apply.
+
 ## Create Voice
 
 One page, two paths, switched at the top:
@@ -109,6 +114,17 @@ One page, two paths, switched at the top:
   asks for System Audio Recording permission on first use). Multiple clips
   combine into one steadier reference; transcripts auto-fill via on-device
   Whisper and stay editable.
+
+A saved voice can also be made into a **SuperTonic voice**, on the save page or
+later under **Engines** when you edit the voice. It takes about a minute and runs
+in the background; the toolbar shows how far along it is. Use 20 to 40 seconds of
+clean speech: the app warns you when a recording is short, noisy or muffled,
+because the voice would come out that way too. The first one downloads a small
+speech encoder and asks you to accept SuperTonic's license. The result works with
+both `supertonic` and `supertonic-3-ane`, and travels in the voice's `.gvoice`
+pack. These voices sound like the speaker, but can crack a little or sound hoarse.
+
+**Engines** also shows which engines can speak the voice, and what the others need.
 
 Only clone voices you have the right to use. After saving, the variants panel
 offers acted emotion bakes (`<voice>-excited`, …) used by Studio's emotion

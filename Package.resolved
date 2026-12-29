@@ -1,5 +1,5 @@
 {
-  "originHash" : "02fe8d8d32ab372fd22240def0f4673df7b9d47de28f43e0fa681e39bd64f06e",
+  "originHash" : "3befaf533c530acb1a3efb56076d172aa3d05cc5c4ccb663b045a68483f5fac6",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -33,7 +33,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/TinyTrashLabs/mlx-audio-swift.git",
       "state" : {
-        "revision" : "233c0d71da3dfd8d83a4b51549e1ae01c50b11b8"
+        "revision" : "afac37cd0a19bd1e4a82e44c4924c51f6e60a8db"
       }
     },
     {

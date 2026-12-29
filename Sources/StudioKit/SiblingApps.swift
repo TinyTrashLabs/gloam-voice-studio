@@ -1,6 +1,6 @@
 import Foundation
 
-/// One of the paid apps this engine powers.
+/// One of the other Gloam apps this engine powers.
 public struct SiblingApp: Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
@@ -32,6 +32,7 @@ public enum SiblingAppCampaign: String, Sendable, CaseIterable {
     case serverPane = "gvs-server-pane"
     case settings = "gvs-settings"
     case takesEmptyState = "gvs-takes"
+    case helpMenu = "gvs-help-menu"
 }
 
 public enum SiblingApps {
@@ -41,6 +42,16 @@ public enum SiblingApps {
     public static let providerToken: String? = nil
 
     public static let all: [SiblingApp] = [
+        // No App Store id on purpose: iPhone and Mac share one App Store record,
+        // so that link opens this Mac app's own page when clicked on a Mac.
+        SiblingApp(
+            id: "studio-iphone",
+            name: "Gloam Voice Studio for iPhone",
+            tagline: "Clone a voice on your iPhone or iPad and have articles and news "
+                + "read in it. Voices move between the two apps as .gvoice packs.",
+            symbol: "iphone",
+            appStoreID: nil,
+            webURL: URL(string: "https://gloam.fm/studio/")!),
         SiblingApp(
             id: "gloam",
             name: "Gloam.fm",

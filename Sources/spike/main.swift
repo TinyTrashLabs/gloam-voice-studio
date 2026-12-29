@@ -1349,6 +1349,7 @@ do {
         temperatureOverride: args["temperature"].flatMap(Float.init),
         instruct: args["instruct"],
         speaker: args["speaker"],
+        styleURL: args["style"].map { URL(fileURLWithPath: $0) },
         language: args["language"],
         topP: args["top-p"].flatMap(Float.init),
         topK: args["top-k"].flatMap(Int.init),

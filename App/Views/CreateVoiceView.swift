@@ -109,10 +109,16 @@ struct CreateVoiceView: View {
             generateBar
             if let err = model.foundryError { errorText(err) }
             if !model.foundryCandidates.isEmpty { candidatesSection }
-            if let slug = model.lastSavedFoundrySlug { manageVariantsPanel(targetSlug: slug, note: true) }
+            if let slug = model.lastSavedFoundrySlug {
+                SupertonicVoiceCard(slug: slug, player: player)
+                manageVariantsPanel(targetSlug: slug, note: true)
+            }
         case .record:
             recordCard
-            if let slug = model.lastSavedFoundrySlug { manageVariantsPanel(targetSlug: slug, note: true) }
+            if let slug = model.lastSavedFoundrySlug {
+                SupertonicVoiceCard(slug: slug, player: player)
+                manageVariantsPanel(targetSlug: slug, note: true)
+            }
         }
     }
 
@@ -287,6 +293,7 @@ struct CreateVoiceView: View {
         }
         editIdentityCard(slug)
         editReferenceCard(slug)
+        VoiceEnginesCard(slug: slug, player: player)
         manageVariantsPanel(targetSlug: slug, note: false)
         if let err = editError { errorText(err) }
         if let err = model.foundryError { errorText(err) }

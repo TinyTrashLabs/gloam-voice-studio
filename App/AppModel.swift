@@ -1,3 +1,4 @@
+import AVFoundation
 import EngineKit
 import Foundation
 import Observation
@@ -44,6 +45,8 @@ struct Variant: Identifiable, Equatable {
     let sampleRate: Int
     let seconds: Double
     let wallSeconds: Double
+    /// Its saved History entry, so a take can be deleted from both.
+    var historyID: String?
     var rtf: Double { wallSeconds > 0 ? seconds / wallSeconds : 0 }
 }
 
@@ -433,7 +436,7 @@ final class AppModel {
         ackedLicenses.insert(backend)
         UserDefaults.standard.set(ackedLicenses.map(\.rawValue).sorted(),
                                   forKey: "ackedLicenses")
-        let engines = [engine, chatSpeechEngine]
+        let engines = [engine, chatSpeechEngine, neuralSpeechEngine]
         Task { for e in engines { await e.acknowledgeLicense(for: backend) } }
     }
 
@@ -764,6 +767,9 @@ final class AppModel {
         case studioGenerate
         case chatRegenerate(conversationID: String, messageID: String, backend: BackendID)
         case foundryGenerate
+        case supertonicVoice(slug: String)
+        case diaCompatible(slug: String)
+        case expressionVariants(baseSlug: String, expressions: [VoiceExpression], baker: BackendID)
     }
     var pendingSynthesisAction: PendingSynthesisAction?
 
@@ -1009,7 +1015,7 @@ final class AppModel {
         // Studio backend + chat voice would hold two full weight sets.
         ttsResidency = TTSResidencyPolicy(engines: [engine, chatSpeechEngine])
         if !ackedLicenses.isEmpty {
-            let engines = [engine, chatSpeechEngine]   // see ackLicense
+            let engines = [engine, chatSpeechEngine, neuralSpeechEngine]   // see ackLicense
             let acks = ackedLicenses
             Task { for e in engines { for b in acks { await e.acknowledgeLicense(for: b) } } }
         }
@@ -1092,7 +1098,8 @@ final class AppModel {
                 variants.append(Variant(
                     label: String(UnicodeScalar(65 + take)!),  // A, B, …
                     wavData: wav, sampleRate: result.sampleRate,
-                    seconds: seconds, wallSeconds: result.wallSeconds))
+                    seconds: seconds, wallSeconds: result.wallSeconds,
+                    historyID: history.list().first.flatMap { $0.text == text ? $0.id : nil }))
             } catch is DiaBakeDeclined {
                 return          // "Not now" — no take, no red banner
             } catch let err as AppGenerationError {
@@ -1117,6 +1124,8 @@ final class AppModel {
         ackLicense(pending)   // persists and acks it with the engine
         if downloads.state(for: pending) == .ready {
             resumePendingSynthesisAction(matching: pending)
+        } else if case .supertonicVoice = pendingSynthesisAction {
+            resumePendingSynthesisAction(matching: pending)   // downloads the model itself, showing progress
         } else {
             downloadPrompt = pending
             confirmDownloadFromPrompt()
@@ -1230,6 +1239,12 @@ final class AppModel {
                 conversationID: conversationID, messageID: messageID, backend: backend) }
         case .foundryGenerate:
             Task { await self.generateFoundryCandidate() }
+        case .supertonicVoice(let slug):
+            makeSupertonicVoice(slug: slug)
+        case .diaCompatible(let slug):
+            Task { if let failure = await self.makeDiaCompatible(slug: slug) { self.generationError = failure } }
+        case .expressionVariants(let baseSlug, let expressions, let baker):
+            Task { await self.bakeExpressionVariants(baseSlug: baseSlug, expressions: expressions, baker: baker) }
         case nil:
             break
         }
@@ -1497,6 +1512,7 @@ final class AppModel {
             chat.voiceRenamed(from: slug, to: meta.slug)
             if selectedVoiceSlug == slug { selectedVoiceSlug = meta.slug }
             if editingVoiceSlug == slug { editingVoiceSlug = meta.slug }
+            if supertonicMaking?.slug == slug { supertonicMaking?.slug = meta.slug }
         }
         voicesVersion += 1
         return meta
@@ -1627,8 +1643,8 @@ final class AppModel {
                 message: "Download the \(backend.rawValue) model in Settings → Models first.")
         }
         if backend.spec.needsLicenseAck && !didAck(backend) {
-            throw AppGenerationError(
-                message: "Acknowledge the \(backend.rawValue) license in Settings → Models first.")
+            licensePromptBackend = backend
+            throw AppGenerationError(message: "Accept the \(backend.rawValue) license, then try again.")
         }
         let controls = backend.controls
         // The Direction pane, unless it only holds the Studio voice's own
@@ -2138,8 +2154,9 @@ final class AppModel {
                 + "Import or record a reference clip for it instead."
         }
         if source.spec.needsLicenseAck && !didAck(source) {
-            return "Recording with \(source.rawValue) needs its license — "
-                + "acknowledge it in Settings → Models first."
+            pendingSynthesisAction = .diaCompatible(slug: slug)
+            licensePromptBackend = source
+            return "Accept the \(source.rawValue) license, then try again."
         }
         guard downloads.state(for: source) == .ready else {
             if case .notDownloaded = downloads.state(for: source) { downloads.download(source) }
@@ -2181,6 +2198,157 @@ final class AppModel {
         _ = try? await dialoguePrefix(for: slug, aligner: makeDiaAligner(),
                                       rate: Double(BackendID.dia2.spec.defaultSampleRate))
         return nil
+    }
+
+    // MARK: - SuperTonic voices
+
+    /// A SuperTonic voice being made: which one, what's happening, how far along.
+    struct SupertonicMaking: Equatable {
+        var slug: String
+        var note: String
+        var fraction: Double?
+        /// When learning began, to estimate what's left.
+        var learningSince: Date?
+
+        /// "about 40 seconds left", once there's enough progress to go on.
+        var remaining: String? {
+            guard let learningSince, let fraction, fraction > 0.07 else { return nil }
+            let left = Date().timeIntervalSince(learningSince) * (1 - fraction) / fraction
+            return left > 75 ? "about \(Int((left / 60).rounded(.up))) minutes left"
+                : left > 8 ? "about \(Int((left / 10).rounded(.up)) * 10) seconds left" : "almost done"
+        }
+    }
+    /// How the last one ended, until someone sees it. Making runs in the background, so the toolbar
+    /// says when it's done.
+    struct SupertonicNotice: Equatable { var slug: String; var ready: Bool }
+    var supertonicNotice: SupertonicNotice?
+    private(set) var supertonicMaking: SupertonicMaking?
+    @ObservationIgnored private var supertonicTask: Task<Void, Never>?
+    /// Why the last attempt failed, and for which voice.
+    private(set) var supertonicError: (slug: String, message: String)?
+
+    /// The voice's own baked SuperTonic style, not one inherited from its base take.
+    func supertonicStyleURL(_ slug: String) -> URL? {
+        voices.renditionStyleURL(slug, engine: BackendID.supertonic.rawValue)
+    }
+
+    func cancelSupertonicVoice() { supertonicTask?.cancel() }
+
+    /// Fit a SuperTonic voice to `slug`'s recording and store it in the voice, so every SuperTonic
+    /// engine can speak it. Downloads what's missing first.
+    func makeSupertonicVoice(slug: String) {
+        guard supertonicMaking == nil else { return }
+        supertonicError = nil
+        supertonicNotice = nil
+        guard didAck(.supertonic) else {
+            pendingSynthesisAction = .supertonicVoice(slug: slug)
+            licensePromptBackend = .supertonic
+            return
+        }
+        supertonicMaking = SupertonicMaking(slug: slug, note: "Getting ready…")
+        supertonicTask = Task {
+            defer { supertonicMaking = nil; supertonicTask = nil }
+            do { try await runSupertonicVoice(slug: slug) }
+            catch is CancellationError {}
+            catch {
+                let current = supertonicMaking?.slug ?? slug
+                supertonicError = (current, describeAny(error))
+                supertonicNotice = SupertonicNotice(slug: current, ready: false)
+            }
+        }
+    }
+
+    private func runSupertonicVoice(slug: String) async throws {
+        let (meta, refURL) = try voices.get(slug)
+        guard let language = SupertonicVoiceMaker.language(for: meta.language) else {
+            throw AppGenerationError(message: "SuperTonic doesn't speak this voice's language.")
+        }
+        try await downloadSupertonicIfNeeded()
+        let models = StoragePaths.models
+        if !SupertonicVoiceMaker.encoderReady(in: models) {
+            supertonicMaking?.note = "Downloading the voice encoder…"
+            try await downloadHFSnapshot(
+                repo: SupertonicVoiceMaker.encoderRepo, to: SupertonicVoiceMaker.encoderFolder(in: models)
+            ) { part in Task { @MainActor in self.supertonicMaking?.fraction = part } }
+        }
+        try Task.checkCancellation()
+        supertonicMaking?.note = "Listening to the recording…"
+        supertonicMaking?.fraction = nil
+        let pieces = try await supertonicPieces(refURL: refURL, transcript: meta.refText, language: language)
+        let modelDirectory = downloads.directory(for: .supertonic)
+        supertonicMaking?.note = "Waiting for the current job…"
+        let style = try await workGate.withPermit(owner: .studio, operation: "make SuperTonic voice") {
+            await MainActor.run {
+                self.supertonicMaking?.note = "Learning the voice…"
+                self.supertonicMaking?.fraction = 0
+                self.supertonicMaking?.learningSince = Date()
+            }
+            return try await SupertonicVoiceMaker.makeStyle(
+                audioURL: refURL, pieces: pieces, language: language,
+                modelDirectory: modelDirectory, models: models
+            ) { part in Task { @MainActor in self.supertonicMaking?.fraction = part } }
+        }
+        try Task.checkCancellation()
+        let current = supertonicMaking?.slug ?? slug   // it may have been renamed meanwhile
+        try voices.writeEngineAsset(current, engine: BackendID.supertonic.rawValue, file: "style.json", data: style)
+        supertonicNotice = SupertonicNotice(slug: current, ready: true)
+        voicesVersion += 1
+    }
+
+    private func downloadSupertonicIfNeeded() async throws {
+        if downloads.state(for: .supertonic) == .ready { return }
+        if case .downloading = downloads.state(for: .supertonic) {} else { downloads.download(.supertonic) }
+        supertonicMaking?.note = "Downloading SuperTonic…"
+        while true {
+            try await Task.sleep(for: .milliseconds(400))
+            switch downloads.state(for: .supertonic) {
+            case .ready: return
+            case .downloading(let progress): supertonicMaking?.fraction = progress
+            case .failed(let message): throw AppGenerationError(message: "SuperTonic didn't download: \(message)")
+            case .notDownloaded: throw CancellationError()
+            }
+        }
+    }
+
+    /// Sentences cut at Whisper's word times when its model is here; otherwise the whole clip with
+    /// the voice's own transcript, which works but teaches it less about how lines end.
+    private func supertonicPieces(
+        refURL: URL, transcript: String, language: String
+    ) async throws -> [SupertonicVoiceMaker.Piece] {
+        let file = try AVAudioFile(forReading: refURL)
+        let seconds = Double(file.length) / file.processingFormat.sampleRate
+        guard seconds >= VoiceFitClips.minimumSeconds else {
+            throw AppGenerationError(message: String(
+                format: "This recording is %.0f seconds. SuperTonic needs at least %.0f, and 20 to 40 works best.",
+                seconds, VoiceFitClips.minimumSeconds))
+        }
+        if let folder = speech.wordTimingModelFolder {
+            let words = try await WhisperTranscriber(modelFolder: folder, gpuOnly: true)
+                .transcribeWords(audioURL: refURL, languageHint: language)
+                .map { AlignedWord(w: $0.text, start: $0.start, end: $0.end) }
+            let pieces = VoiceFitClips.pieces(words)
+            if !pieces.isEmpty { return pieces.map { .init(start: $0.start, end: $0.end, text: $0.text) } }
+        }
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, seconds <= 30 else {
+            throw AppGenerationError(message: text.isEmpty
+                ? "Add a transcript of the recording first."
+                : "Download a Whisper model in Settings → Speech first: a recording this long has to be cut into sentences.")
+        }
+        return [.init(start: 0, end: seconds, text: text)]
+    }
+
+    /// One spoken line in the finished voice, as WAV data.
+    func supertonicSample(slug: String) async throws -> Data {
+        guard let style = supertonicStyleURL(slug) else { throw AppGenerationError(message: "No SuperTonic voice yet.") }
+        let raw = try await workGate.withPermit(owner: .studio, operation: "SuperTonic sample") {
+            await self.ttsResidency.willUse(self.engine)
+            return try await self.engine.synthesize(
+                backend: .supertonic, request: SynthesisRequest(text: Self.bakeCarrierLine, styleURL: style))
+        }
+        await refreshEngineStatus()
+        return WAVEncoder.encode(
+            pcm16: PCM16.data(from: AudioAssembler.normalizePeak(floats: raw.samples)), sampleRate: raw.sampleRate)
     }
 
     /// The engine that can speak `slug` from what the pack carries, and how.
@@ -2284,7 +2452,8 @@ final class AppModel {
             foundryError = "Base voice '\(baseSlug)' is missing."; return
         }
         if baker.spec.needsLicenseAck && !didAck(baker) {
-            foundryError = "Generating with \(baker.rawValue) needs its license — acknowledge it in Settings → Models first."
+            pendingSynthesisAction = .expressionVariants(baseSlug: baseSlug, expressions: expressions, baker: baker)
+            licensePromptBackend = baker
             return
         }
         guard downloads.state(for: baker) == .ready else {
@@ -2365,7 +2534,8 @@ final class AppModel {
     private func describe(_ error: EngineError) -> String {
         switch error {
         case .licenseAckRequired(let backend):
-            return "Acknowledge the \(backend.rawValue) license in Settings → Models first."
+            licensePromptBackend = backend
+            return "Accept the \(backend.rawValue) license, then try again."
         case .refAudioRequired:
             return "This model needs a reference voice."
         case .generationFailed(_, let message):
@@ -2465,20 +2635,23 @@ final class AppModel {
     /// Loads the Neural Engine voice in the background and prepares the voice the API will most likely be asked
     /// for (the server's default voice, else the selected one), so the first `qwen3-0.6b-ane` / `qwen3-1.7b-ane`
     /// request does not pay the ~44 s of Core ML load, voice preparation and first-call compilation. The build it
-    /// warms is the selected backend when that is a Neural Engine one, else the 0.6B, else the 1.7B (whichever
-    /// has an installed set). Does nothing when the model
+    /// warms is the selected backend when that is a Qwen Neural Engine one; the headless server falls back to the
+    /// 0.6B, else the 1.7B (whichever has an installed set). Does nothing when the model
     /// set is not installed, when the `prewarmNeuralSpeech` default is off, or while a warm-up is already running.
     /// Low priority, off the main actor, cancelled by `shutdownForExit`; its wall time is logged (category prewarm).
     /// The Neural Engine backend to warm: the selected one if its set is installed, else the first installed one.
-    func neuralPrewarmBackend() -> BackendID? {
-        let order = ([backend].filter(\.isQwenANE)) + [BackendID.qwen06BANE, .qwen17BANE]
+    /// `anyInstalled` is for the headless server, where nobody is waiting on another engine. In the app only the
+    /// selected engine is worth it: warming holds the work gate, so loading a model nobody picked used to keep the
+    /// first line waiting for minutes.
+    func neuralPrewarmBackend(anyInstalled: Bool = false) -> BackendID? {
+        let order = [backend].filter(\.isQwenANE) + (anyInstalled ? [BackendID.qwen06BANE, .qwen17BANE] : [])
         return order.first { QwenANEModelSet.of($0).flatMap { try? $0.resolve() } != nil }
     }
 
-    func prewarmNeuralSpeech() {
+    func prewarmNeuralSpeech(anyInstalled: Bool = false) {
         guard neuralPrewarm == nil,
               UserDefaults.standard.object(forKey: "prewarmNeuralSpeech") as? Bool ?? true,
-              let warmBackend = neuralPrewarmBackend() else { return }
+              let warmBackend = neuralPrewarmBackend(anyInstalled: anyInstalled) else { return }
         let candidates = [serverDefaultVoice, selectedVoiceSlug ?? ""].filter { !$0.isEmpty }
         let voices = voices, neural = neuralSpeechEngine
         neuralPrewarm = Task.detached(priority: .background) { [weak self, workGate] in
@@ -2545,7 +2718,7 @@ final class AppModel {
             try await newServer.start(port: port)
             server = newServer
             serverError = nil
-            prewarmNeuralSpeech()
+            prewarmNeuralSpeech(anyInstalled: true)
         } catch {
             server = nil
             serverError = error.localizedDescription

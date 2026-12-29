@@ -1,6 +1,6 @@
 # Privacy Policy — Gloam Voice Studio
 
-_Last updated: 2026-08-26_
+_Last updated: 2026-12-28_
 
 Gloam Voice Studio is a native macOS app. It does not collect, transmit, or sell
 any personal data, and it has no analytics, telemetry, or crash-reporting SDKs.
@@ -34,11 +34,17 @@ The app makes outbound network requests only when *you* choose to:
   of what you download beyond your local cache. The pocket-tts backend's
   sherpa-onnx runtime library (Apache-2.0) ships inside the app bundle — it
   is not downloaded.
+- **Making a SuperTonic voice** the first time downloads a small speech encoder
+  from HuggingFace. Your recording is processed on your Mac and never uploaded.
 - **Downloading a catalog voice clip** (Create Voice → browse the catalog),
   for the entries that aren't already bundled with the app: audio comes
   directly from raw.githubusercontent.com (the NabuCasa `voice-datasets`
   project, CC0-licensed). The bundled starter voice ships in the app and
   needs no network access.
+- **News.** When you follow a topic or a site, open a story, or make an episode,
+  the app fetches that feed or article directly from its publisher, who can see
+  your IP address as with any website you visit. Summaries and episode audio are
+  made on your Mac.
 - **The optional local API + MCP server** (Settings → API Server) is off by
   default. When you turn it on, it binds to `127.0.0.1` (loopback) by
   default, so nothing outside your Mac can reach it. A second, separate

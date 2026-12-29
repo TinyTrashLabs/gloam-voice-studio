@@ -108,9 +108,11 @@ let package = Package(
         // Qwen (`continuing(_:previousText:previousCodes:)`, `lastGeneratedCodes`,
         // `framesPerTextToken`), additive: the iPhone app renders a long read as
         // one performance like QwenTalkSession.
+        // afac37c (2026-12-28, #21) makes SuperTonic voices from a recording
+        // (`SupertonicVoiceFitter`) and reloads a style remade in place.
         .package(
             url: "https://github.com/TinyTrashLabs/mlx-audio-swift.git",
-            revision: "233c0d71da3dfd8d83a4b51549e1ae01c50b11b8"),
+            revision: "afac37cd0a19bd1e4a82e44c4924c51f6e60a8db"),
         .package(url: "https://github.com/ml-explore/mlx-swift.git", .upToNextMajor(from: "0.30.6")),
         // Pinned to the commit that merges upstream #390 (the Gemma4 VLM
         // kvSharedOnly fix so QAT checkpoints — gemma-4-e2b/e4b — load; our own

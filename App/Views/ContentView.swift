@@ -242,6 +242,20 @@ struct ContentView: View {
             if #available(macOS 26, *) { ToolbarSpacer(.fixed) }
         }
 
+        // A SuperTonic voice being made, or just finished: it runs in the background, so it shows here.
+        if let slug = model.supertonicMaking?.slug ?? model.supertonicNotice?.slug {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    model.supertonicNotice = nil
+                    model.editingVoiceSlug = slug
+                    sectionRaw = StudioSection.createVoice.rawValue
+                } label: { supertonicChip(slug) }
+                .help("Open this voice")
+                .accessibilityIdentifier("supertonic-voice-chip")
+            }
+            if #available(macOS 26, *) { ToolbarSpacer(.fixed) }
+        }
+
         // 1+2. Model chooser — a Button + popover, NOT a native Menu. Menus
         //      rescale the status dot to the default control icon size (so it
         //      never matched the API dot) and flatten custom views. A popover
@@ -401,6 +415,25 @@ struct ContentView: View {
             ? "API server at http://127.0.0.1:\(model.serverPort) — OpenAI-compatible, "
               + "MCP for agents at /mcp. Open settings"
             : "API server off — open settings to enable (OpenAI-compatible API + MCP)"
+    }
+
+    @ViewBuilder private func supertonicChip(_ slug: String) -> some View {
+        let name = (try? model.voices.meta(slug).name) ?? slug
+        HStack(spacing: 6) {
+            if let making = model.supertonicMaking {
+                if let part = making.fraction { ProgressView(value: part).frame(width: 56) }
+                else { ProgressView().controlSize(.mini) }
+                Text(making.fraction.map { "Making \(name) \(Int($0 * 100))%" } ?? "Making \(name)")
+            } else if model.supertonicNotice?.ready == true {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("\(name) is ready")
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text("\(name) didn't finish")
+            }
+        }
+        .font(.system(.caption, design: .monospaced)).lineLimit(1).fixedSize()
+        .padding(.horizontal, 9).padding(.vertical, 2)
     }
 
     /// The toolbar chip: status dot + current backend name + chevron. No custom

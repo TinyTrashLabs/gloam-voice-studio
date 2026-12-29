@@ -27,6 +27,11 @@ public struct VoiceCapabilities: Sendable, Equatable {
         self.engines = engines
     }
 
+    /// The pack holds files made for `backend`, its own or those of an engine it shares them with.
+    public func carries(_ backend: BackendID) -> Bool {
+        engines.contains(backend.rawValue) || engines.contains(backend.packEngineID)
+    }
+
     /// Whether `backend` can render this voice: a baked rendition for it, or
     /// source audio on a cloning backend (plus transcript where the engine
     /// conditions on it). qwen3-design mints voices from an instruct rather
@@ -35,7 +40,9 @@ public struct VoiceCapabilities: Sendable, Equatable {
         guard backend != .qwenDesign else { return false }
         // An engine folder the pack actually carries is what the voice works on (qwen3-0.6b only when its
         // folder is complete: section audio + codes + voice.json, see `capabilities`).
-        if engines.contains(backend.rawValue) { return backend == .qwen06B ? hasSource : true }
+        if carries(backend) {
+            return backend == .qwen06B ? hasSource : true
+        }
         // Dia2 conditions on a word-aligned prefix, not on raw audio. It used
         // to be excluded here, because a pack without the alignment cache in
         // engines/dia2/ had no prefix and would generate unconditioned — a
@@ -276,7 +283,8 @@ public struct VoiceLibrary: Sendable {
     public func rendition(_ slug: String, engine: String) -> VoiceRendition? {
         func direct(_ s: String) -> VoiceRendition? {
             guard let (_, _, engines) = try? entry(s),
-                  let files = engines[engine] else { return nil }
+                  let files = engines[engine]
+                    ?? BackendID(rawValue: engine).flatMap({ engines[$0.packEngineID] }) else { return nil }
             let sorted = files.sorted { $0.key < $1.key }
             if let voiceJSON = files["voice.json"],
                let data = try? Data(contentsOf: voiceJSON),
