@@ -81,6 +81,17 @@ final class RequestPlannerTests: XCTestCase {
         }
     }
 
+    func testNativeSpeedIsClampedForLux() throws {
+        let slow = try RequestPlanner.plan(
+            backend: .luxTTS,
+            request: SynthesisRequest(text: "hi", refAudioPath: "/tmp/r.wav", speed: 1e-4))
+        XCTAssertEqual(slow.speed, 0.5)
+        let fast = try RequestPlanner.plan(
+            backend: .luxTTS,
+            request: SynthesisRequest(text: "hi", refAudioPath: "/tmp/r.wav", speed: 1e9))
+        XCTAssertEqual(fast.speed, 2.0)
+    }
+
     func testTemperatureOverrideBeatsEmotionOnFish() throws {
         let plan = try RequestPlanner.plan(
             backend: .fishS2Pro,

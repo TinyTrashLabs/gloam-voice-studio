@@ -108,7 +108,7 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
 
     func testStreamHeaderIsOpenEndedAndPCMIsTheChunksInOrder() async throws {
         try await Application(router: APIRouter.build(makeDeps())).test(.router) { client in
-            try await client.execute(uri: "/v1/audio/speech", method: .post, body: self.speech(#","stream":true"#)) { response in
+            try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: self.speech(#","stream":true"#)) { response in
                 XCTAssertEqual(response.status, .ok)
                 XCTAssertEqual(response.headers[.contentType], "audio/wav")
                 let bytes = Data(buffer: response.body)
@@ -124,7 +124,7 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
 
     func testStreamFormatAudioAloneStreams() async throws {
         try await Application(router: APIRouter.build(makeDeps())).test(.router) { client in
-            try await client.execute(uri: "/v1/audio/speech", method: .post, body: self.speech(#","stream_format":"audio""#)) { response in
+            try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: self.speech(#","stream_format":"audio""#)) { response in
                 XCTAssertEqual(response.status, .ok)
                 XCTAssertEqual(Data(buffer: response.body)[4...7], Data([0xFF, 0xFF, 0xFF, 0xFF]))
             }
@@ -134,7 +134,7 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
     /// The streamed PCM is sample-for-sample the whole-take body (same gain, same quantization).
     func testStreamedPCMEqualsTheNonStreamedWavBody() async throws {
         try await Application(router: APIRouter.build(makeDeps())).test(.router) { client in
-            try await client.execute(uri: "/v1/audio/speech", method: .post, body: self.speech("")) { response in
+            try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: self.speech("")) { response in
                 XCTAssertEqual(response.status, .ok)
                 let wav = Data(buffer: response.body)
                 XCTAssertEqual(wav.count, 44 + self.expectedPCM.count)
@@ -149,7 +149,8 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
         let deps = makeDeps(permit: probe, prepareTTS: { await probe.recordPreparation() })
         try await Application(router: APIRouter.build(deps)).test(.router) { client in
             try await client.execute(
-                uri: "/v1/audio/speech", method: .post, body: self.speech(""))
+                uri: "/v1/audio/speech", method: .post,
+                headers: [.contentType: "application/json"], body: self.speech(""))
             { response in
                 XCTAssertEqual(response.status, .ok)
             }
@@ -162,7 +163,7 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
 
     func testSSEFormatIsRejected() async throws {
         try await Application(router: APIRouter.build(makeDeps())).test(.router) { client in
-            try await client.execute(uri: "/v1/audio/speech", method: .post, body: self.speech(#","stream_format":"sse""#)) { response in
+            try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: self.speech(#","stream_format":"sse""#)) { response in
                 XCTAssertEqual(response.status, .badRequest)
             }
         }
@@ -172,7 +173,7 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
         provider.failure = EngineError.modelNotInstalled(backend: .qwen06BANE, detail: "expected at /nowhere")
         try await Application(router: APIRouter.build(makeDeps())).test(.router) { client in
             for extra in [#","stream":true"#, ""] {
-                try await client.execute(uri: "/v1/audio/speech", method: .post, body: self.speech(extra)) { response in
+                try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: self.speech(extra)) { response in
                     XCTAssertEqual(response.status, .serviceUnavailable, "extra \(extra)")
                     XCTAssertTrue(String(buffer: response.body).contains("/nowhere"))
                 }
@@ -183,7 +184,7 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
     func testUnknownVoiceStillA400WhenStreaming() async throws {
         try await Application(router: APIRouter.build(makeDeps())).test(.router) { client in
             let body = ByteBuffer(string: #"{"input":"Hi.","model":"qwen3-0.6b-ane","voice":"nobody","stream":true}"#)
-            try await client.execute(uri: "/v1/audio/speech", method: .post, body: body) { response in
+            try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: body) { response in
                 XCTAssertEqual(response.status, .badRequest)
             }
         }
@@ -194,7 +195,7 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
     func testReferenceAndTranscriptReachTheModel() async throws {
         ChunkedSpeechModel.lastRequest = nil
         try await Application(router: APIRouter.build(makeDeps())).test(.router) { client in
-            try await client.execute(uri: "/v1/audio/speech", method: .post, body: self.speech(#","stream":true"#)) { _ in }
+            try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: self.speech(#","stream":true"#)) { _ in }
         }
         let sent = try XCTUnwrap(ChunkedSpeechModel.lastRequest)
         XCTAssertEqual(sent.refText, "I am not a toy.")
@@ -216,7 +217,7 @@ final class SpeechStreamingTests: XCTestCase, @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(300))            // the chat is parked between deltas
         let opener = Task { try await Task.sleep(for: .milliseconds(1_500)); llm.open.yield() }
         try await Application(router: APIRouter.build(deps)).test(.router) { client in
-            try await client.execute(uri: "/v1/audio/speech", method: .post, body: self.speech(#","stream":true"#)) { response in
+            try await client.execute(uri: "/v1/audio/speech", method: .post, headers: [.contentType: "application/json"], body: self.speech(#","stream":true"#)) { response in
                 XCTAssertEqual(response.status, .ok)
                 XCTAssertEqual(Data(buffer: response.body).dropFirst(44), self.expectedPCM)
             }

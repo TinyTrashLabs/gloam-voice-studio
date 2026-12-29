@@ -47,6 +47,7 @@ final class MCPRouteTests: XCTestCase, @unchecked Sendable {
                      _ body: String) async throws -> [String: Any] {
         var result: [String: Any] = [:]
         try await client.execute(uri: "/mcp", method: .post,
+                                 headers: [.contentType: "application/json"],
                                  body: ByteBuffer(string: body)) { resp in
             XCTAssertEqual(resp.status, .ok)
             result = try JSONSerialization.jsonObject(
@@ -262,6 +263,7 @@ final class MCPRouteTests: XCTestCase, @unchecked Sendable {
         try await makeApp().test(.router) { client in
             try await client.execute(
                 uri: "/mcp", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             ) { resp in
                 XCTAssertEqual(resp.status, .accepted)

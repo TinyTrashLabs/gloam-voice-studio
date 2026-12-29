@@ -109,6 +109,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
              "voices":["ava","ben"]}
             """
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { response in
                 XCTAssertEqual(response.status, .badRequest,
                                "unknown voices are a 4xx, never a quietly wrong take")
@@ -125,6 +126,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
             {"turns":[{"speaker":1,"text":"Hello"}],"voices":["ava"]}
             """
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { response in
                 XCTAssertEqual(response.status, .ok)
                 XCTAssertEqual(response.headers[.contentType], "audio/wav")
@@ -145,6 +147,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
                 try JSONEncoder().encode([AlignedWord(w: "clip", start: 0, end: 0.1)])]])
         try await withDialogueApp { client in
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                headers: [.contentType: "application/json"],
                 body: ByteBuffer(string: #"{"turns":[{"speaker":1,"text":"Hello"}],"voices":["ava"]}"#)) { response in
                 XCTAssertEqual(response.status, .ok)
                 let prefix = FakeDialogueModel.lastDialogue?.prefixes.first ?? nil
@@ -160,6 +163,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
             {"turns":[{"speaker":1,"text":"Hello"},{"speaker":2,"text":"Hi"}]}
             """
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { response in
                 XCTAssertEqual(response.status, .ok)
                 XCTAssertEqual(response.headers[.contentType], "audio/wav")
@@ -173,6 +177,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
             {"turns":[{"speaker":3,"text":"nope"}],"voices":[]}
             """
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { response in
                 XCTAssertEqual(response.status, .badRequest)
             }
@@ -185,6 +190,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
             {"turns":[{"speaker":1,"text":"hi (yodels)"}],"voices":[]}
             """
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { response in
                 XCTAssertEqual(response.status, .badRequest)
             }
@@ -194,6 +200,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
     func testAnEmptyScriptIsAFourHundred() async throws {
         try await withDialogueApp { client in
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: #"{"turns":[]}"#)) { response in
                 XCTAssertEqual(response.status, .badRequest)
             }
@@ -206,6 +213,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
             {"turns":[{"speaker":1,"text":"Hello"}],"stream":true}
             """
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { response in
                 XCTAssertEqual(response.status, .ok)
                 XCTAssertEqual(response.headers[.contentType], "audio/wav")
@@ -228,6 +236,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
         try await withDialogueApp { client in
             let body = #"{"turns":[{"speaker":1,"text":"Hello"}],"stream":true}"#
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { response in
                 XCTAssertEqual(response.status, .ok)
                 XCTAssertGreaterThan(response.body.readableBytes, 44)
@@ -251,6 +260,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
              "max_padding":5,"keep_prefix_audio":true}
             """
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { response in
                 XCTAssertEqual(response.status, .ok)
             }
@@ -312,6 +322,7 @@ final class DialogueAPITests: XCTestCase, @unchecked Sendable {
             {"turns":[{"speaker":1,"text":"Hello"}],"temperature":0.7,"top_k":42}
             """
             try await client.execute(uri: "/v1/audio/dialogue", method: .post,
+                                     headers: [.contentType: "application/json"],
                                      body: ByteBuffer(string: body)) { response in
                 XCTAssertEqual(response.status, .ok)
             }

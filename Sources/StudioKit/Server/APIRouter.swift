@@ -47,7 +47,9 @@ public enum APIRouter {
         FileHandle.standardError.write(Data("[studio] ERROR \(message)\n".utf8))
     }
 
-    public static func build(_ deps: APIDependencies) -> Router<BasicRequestContext> {
+    /// `port` is the port the server is bound to, checked against the `Host`
+    /// header in loopback mode (``RequestGuard``); nil accepts any port.
+    public static func build(_ deps: APIDependencies, port: Int? = nil) -> Router<BasicRequestContext> {
         let router = Router()
 
         // CORS for external browser clients (the gloam.fm DJ app) that fetch
@@ -55,12 +57,19 @@ public enum APIRouter {
         // unaffected. Added before routes so it wraps every response and
         // answers the JSON POST preflight (OPTIONS). Allowlist only — note
         // `.oneOf` is exact-match, so `*.gloam.fm` subdomains aren't covered.
+        // KEEP IN SYNC with `RequestGuard.allowedOrigins`, which refuses any
+        // other Origin outright (CORS alone only stops a page READING replies).
         router.add(middleware: CORSMiddleware(
             allowOrigin: .oneOf("https://gloam.fm", "https://gloam-app.pages.dev"),
             allowHeaders: [.contentType, .authorization],
             allowMethods: [.get, .post, .patch, .delete, .options]))
 
         router.add(middleware: APILogMiddleware(log: deps.log))
+
+        // CSRF / DNS-rebinding guard (Host, Origin, Sec-Fetch-Site, JSON
+        // Content-Type): before auth and every route, after CORS so an allowed
+        // origin's preflight is still answered. See `RequestGuard`.
+        router.add(middleware: RequestGuardMiddleware(authToken: deps.authToken, port: port))
 
         // Bearer-token auth for the LAN-exposed server. `authToken()` is a live
         // read (nil while loopback-only, non-nil once the app turns LAN mode
@@ -370,6 +379,9 @@ public enum APIRouter {
             guard !req.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw APIError(status: .badRequest, detail: "input is empty")
             }
+            if let speed = req.speed, !(speed > 0) {
+                throw APIError(status: .badRequest, detail: "speed must be greater than 0")
+            }
             // Model precedence: request `model` → Settings → API server
             // "Default model" (live-read, `.migrating` so a retired persisted
             // raw value still resolves) → the Studio's own engine.
@@ -565,7 +577,8 @@ public enum APIRouter {
                 let synthRequest = SynthesisRequest(
                     text: req.input, refAudioPath: synthRefPath, refText: synthRefText,
                     emotion: knobEmotion,
-                    speed: req.speed ?? 1.0,
+                    // Clamped to SpeedAdjust.range (0.5-2.0); <= 0 still 400s in the planner.
+                    speed: req.speed.map(SpeedAdjust.clamp) ?? 1.0,
                     temperatureOverride: req.temperature,
                     exaggerationOverride: req.exaggeration,
                     exaggerationCeiling: req.exaggeration_ceiling,
@@ -774,9 +787,12 @@ public enum APIRouter {
 
         router.post("listen") { request, context in
             let req = try await request.decode(as: ListenRequest.self, context: context)
+            // Clamped: these become Durations, which trap on overflow (see ListenLimits).
+            let (maxSeconds, silenceSeconds) = ListenLimits.clamp(maxSeconds: req.maxSeconds,
+                                                                  silenceSeconds: req.silenceSeconds)
             do {
                 let text = try await deps.gate.run {
-                    try await deps.listen(req.maxSeconds ?? 30, req.silenceSeconds ?? 1.2, req.language)
+                    try await deps.listen(maxSeconds, silenceSeconds, req.language)
                 }
                 return TranscriptResponse(text: text)
             } catch is RequestGate.Busy {
