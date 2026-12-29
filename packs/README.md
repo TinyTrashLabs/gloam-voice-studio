@@ -1,5 +1,11 @@
 # `.gvoice` packs
 
+**2026-12-28: seven packs ship inside the Mac app**, the same voices as the iPhone app: `benson`,
+`billie-frost`, `dot`, `jeff`, `marcus`, `ms-hart`, `sonny-vale` (`project.yml` lists them;
+`StarterVoices` installs them on first launch). They are the iPhone repo's `Packs/` plus
+`engines/supertonic/`: a SuperTonic voice, and the longer recording it was made from (Benson's own
+is long enough). When the iPhone packs change, copy them again and put that folder back.
+
 **2026-10-05: emotion and language packs.** `benson` now carries the five Gloam styles in English
 and in Spanish (`es-flat` … `es-hype`, plus his original `es` take), and four new voices ship
 with all five styles: `ms-hart`, `marcus`, `dot` and `dj-rocksteady`. Styles and languages follow
@@ -50,11 +56,6 @@ LuxTTS the long master.
 It also carries `engines/breeze-tts-2/voice.json`: "Speaks English with an
 Argentine accent." at CFG 2. Without it, Breeze renders him faintly British.
 That setting was picked by ear from a set of accent-only takes.
-
-**Provenance caveat:** `engines/supertonic/style.json` was baked from an
-earlier, longer take of the same voice (`supertonic-mlx-spike/refs/`), not
-from the `source/ref.wav` now in the pack. Same voice, different read. Rebake
-the style from `source/` if you ever need the two to be strictly derived.
 
 ## Prepared Qwen voice
 

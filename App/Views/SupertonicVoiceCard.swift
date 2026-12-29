@@ -36,7 +36,7 @@ struct SupertonicVoiceCard: View {
                         .accessibilityIdentifier("supertonic-voice-error")
                 }
             }
-            .task(id: "\(slug) \(model.voicesVersion)") { problems = await Self.check(try? model.voices.get(slug).refURL) }
+            .task(id: "\(slug) \(model.voicesVersion)") { problems = await Self.check(try? model.voices.supertonicRecording(slug).url) }
             .onAppear(perform: clearNotice)
             .onChange(of: model.supertonicNotice) { clearNotice() }
         }

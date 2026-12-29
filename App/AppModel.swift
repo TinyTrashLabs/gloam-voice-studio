@@ -1028,6 +1028,7 @@ final class AppModel {
             PresetVoiceSeeder.seed(into: voices)
             defaults.set(PresetVoiceCatalog.version, forKey: "presetVoicesSeedVersion")
         }
+        if !uiTest { installStarterVoices(defaults) }
         // Onboarding needs something selected: with presets as voices, a preset
         // backend no longer speaks without one, so a fresh install would reach a
         // blocked Generate instead of a working one.
@@ -2259,7 +2260,8 @@ final class AppModel {
     }
 
     private func runSupertonicVoice(slug: String) async throws {
-        let (meta, refURL) = try voices.get(slug)
+        let (meta, _) = try voices.get(slug)
+        let (refURL, refText) = try voices.supertonicRecording(slug)
         guard let language = SupertonicVoiceMaker.language(for: meta.language) else {
             throw AppGenerationError(message: "SuperTonic doesn't speak this voice's language.")
         }
@@ -2274,7 +2276,7 @@ final class AppModel {
         try Task.checkCancellation()
         supertonicMaking?.note = "Listening to the recording…"
         supertonicMaking?.fraction = nil
-        let pieces = try await supertonicPieces(refURL: refURL, transcript: meta.refText, language: language)
+        let pieces = try await supertonicPieces(refURL: refURL, transcript: refText, language: language)
         let modelDirectory = downloads.directory(for: .supertonic)
         supertonicMaking?.note = "Waiting for the current job…"
         let style = try await workGate.withPermit(owner: .studio, operation: "make SuperTonic voice") {
@@ -2293,6 +2295,21 @@ final class AppModel {
         try voices.writeEngineAsset(current, engine: BackendID.supertonic.rawValue, file: "style.json", data: style)
         supertonicNotice = SupertonicNotice(slug: current, ready: true)
         voicesVersion += 1
+    }
+
+    /// The voices that ship in the app (the iPhone app's set), unpacked once, off the main thread.
+    private func installStarterVoices(_ defaults: UserDefaults) {
+        let packs = Bundle.main.urls(forResourcesWithExtension: "gvoice", subdirectory: nil) ?? []
+        let seeded = Set(defaults.stringArray(forKey: "starterVoicesSeeded") ?? [])
+        guard packs.contains(where: { !seeded.contains($0.deletingPathExtension().lastPathComponent) }) else { return }
+        let library = voices
+        Task {
+            let settled = await Task.detached(priority: .utility) {
+                StarterVoices.install(packs: packs, into: library, seeded: seeded)
+            }.value
+            defaults.set(settled.sorted(), forKey: "starterVoicesSeeded")
+            voicesVersion += 1
+        }
     }
 
     private func downloadSupertonicIfNeeded() async throws {

@@ -25,6 +25,18 @@ targets:
           - "app-guide.md"
           - "api.md"
           - "mcp.md"
+      # The voices that ship in the app, the same seven as on iPhone.
+      # StarterVoices installs them on first launch.
+      - path: packs
+        buildPhase: resources
+        includes:
+          - "benson.gvoice"
+          - "billie-frost.gvoice"
+          - "dot.gvoice"
+          - "jeff.gvoice"
+          - "marcus.gvoice"
+          - "ms-hart.gvoice"
+          - "sonny-vale.gvoice"
     dependencies:
       - package: GloamVoiceStudioPackage
         product: NewsKit

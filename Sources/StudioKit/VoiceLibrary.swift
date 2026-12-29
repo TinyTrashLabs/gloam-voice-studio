@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import EngineKit
 // Re-exported so the rest of StudioKit -- and its dependents -- keep seeing
@@ -301,6 +302,29 @@ public struct VoiceLibrary: Sendable {
         if let found = direct(slug) { return found }
         guard let base = (try? entry(slug))?.meta.variantOf else { return nil }
         return direct(base)
+    }
+
+    /// The recording a SuperTonic voice is made from: the longer one in `engines/supertonic/`
+    /// (`ref.wav`, its words in `voice.json`) when the pack has it, else the voice's own.
+    ///
+    /// `derivedFrom.sourceSha256` names the main recording the longer one goes with. If that has
+    /// been replaced since, the longer one is somebody else's voice and is ignored.
+    public func supertonicRecording(_ slug: String) throws -> (url: URL, text: String) {
+        let (meta, refURL) = try get(slug)
+        let engines = try entry(slug).engines
+        struct Section: Decodable {
+            struct Source: Decodable { let sourceSha256: String }
+            let text: String
+            let derivedFrom: Source
+        }
+        if let files = engines[BackendID.supertonic.packEngineID], let longer = files["ref.wav"],
+           let json = files["voice.json"], let data = try? Data(contentsOf: json),
+           let section = try? JSONDecoder().decode(Section.self, from: data), !section.text.isEmpty,
+           let main = try? Data(contentsOf: refURL),
+           SHA256.hash(data: main).map({ String(format: "%02x", $0) }).joined() == section.derivedFrom.sourceSha256 {
+            return (longer, section.text)
+        }
+        return (refURL, meta.refText)
     }
 
     /// The baked style file for `engine` in `slug`'s pack (supertonic:
