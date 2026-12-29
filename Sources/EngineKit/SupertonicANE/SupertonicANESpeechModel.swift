@@ -278,7 +278,9 @@ public final class SupertonicANESpeechModel: SpeechModel, @unchecked Sendable {
 
     /// Contiguous Float32 scalars of any Core ML output (fp16 or fp32, any strides).
     static func floats(_ a: MLMultiArray) -> [Float] {
+        #if arch(arm64)   // Release archives also compile packages for Intel, which has no Float16.
         if a.dataType == .float16 { return MLShapedArray<Float16>(a).scalars.map(Float.init) }
+        #endif
         return MLShapedArray<Float>(a).scalars
     }
 
